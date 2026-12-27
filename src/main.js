@@ -2162,14 +2162,14 @@ $("opt-notice").addEventListener("change", () => {
 });
 try { applySettings(); } catch (e) { /* init must not stop script */ }
 
-// --- In-app update (0.26.0): GitHub Releases, user-tapped only ---
+// --- In-app update (0.26.1): GitHub Releases, user-tapped only ---
 // Cloning stays local; the native bridge makes the only network
 // calls in EchoApp, only from these two buttons. The pure helpers
 // below mirror the native UpdateLogic validation (fixed repo,
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.26.0",
+  currentVersion: "0.26.1",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {

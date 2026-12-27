@@ -1,4 +1,4 @@
-// 0.26.0 in-app update: JS pure helpers extracted from src/main.js
+// 0.26.1 in-app update: JS pure helpers extracted from src/main.js
 // (version compare, asset pick, SHA256SUMS parse, URL validation)
 // plus Settings-card wiring. Native UpdateLogic mirrors these rules
 // and is covered by TestStage31.
@@ -22,20 +22,20 @@ const h = new Function(js.slice(start, end)
   + " parseSha256Sums, formatUpdateSize };")();
 
 // Version compare.
-check(h.compareVersions("0.26.0", "0.25.4") > 0, "0.26.0 > 0.25.4");
-check(h.compareVersions("v0.26.0", "0.26.0") === 0, "v prefix equal");
+check(h.compareVersions("0.26.1", "0.25.4") > 0, "0.26.1 > 0.25.4");
+check(h.compareVersions("v0.26.1", "0.26.1") === 0, "v prefix equal");
 check(h.compareVersions("0.26", "0.26.0") === 0, "missing patch = 0");
 check(h.compareVersions("0.9.9", "0.10.0") < 0, "numeric, not lexical");
-check(h.compareVersions("junk", "0.26.0") === null, "invalid -> null");
+check(h.compareVersions("junk", "0.26.1") === null, "invalid -> null");
 check(h.parseVersionParts("") === null, "empty rejected");
 check(h.parseVersionParts("0.26.x") === null, "non-numeric rejected");
 
 // Asset picking (only exact release shape + allowed URLs).
 const dl = "https://github.com/iopsa/EchoApp/releases/download/v0.27.0/";
 const picked = h.pickUpdateAssets([
-  { name: "EchoApp-0.26.0-arm64-release.apk",
+  { name: "EchoApp-0.26.1-arm64-release.apk",
     url: "https://github.com/iopsa/EchoApp/releases/download/"
-      + "v0.26.0/EchoApp-0.26.0-arm64-release.apk", size: 11000000 },
+      + "v0.26.1/EchoApp-0.26.1-arm64-release.apk", size: 11000000 },
   { name: "EchoApp-0.27.0-arm64-release.apk",
     url: dl + "EchoApp-0.27.0-arm64-release.apk", size: 11100000 },
   { name: "EchoApp-0.99.0-arm64-debug.apk",
@@ -52,7 +52,7 @@ check(picked.sums && picked.sums.name === "SHA256SUMS",
   "SHA256SUMS picked");
 check(h.pickUpdateAssets([]).apk === null, "empty assets -> no APK");
 check(h.pickUpdateAssets(null).sums === null, "null assets safe");
-check(!h.isReleaseApkName("EchoApp-0.26.0-arm64-debug.apk"),
+check(!h.isReleaseApkName("EchoApp-0.26.1-arm64-debug.apk"),
   "debug name rejected");
 
 // URL validation.
@@ -87,14 +87,14 @@ check(html.includes('id="update-check"')
     && html.includes('id="update-download"')
     && html.includes('id="update-notes"'),
   "Updates card has check/download/notes");
-check(html.includes("Current version: 0.26.0"),
-  "card shows current version 0.26.0");
+check(html.includes("Current version: 0.26.1"),
+  "card shows current version 0.26.1");
 check(html.includes("Internet is used only here"),
   "plain wording: internet only for update");
 check(js.includes('bridgeCall("checkForUpdate")')
     && js.includes('bridgeCall("downloadUpdate"'),
   "bridge update calls wired");
-check(js.includes('currentVersion: "0.26.0"'), "JS version 0.26.0");
+check(js.includes('currentVersion: "0.26.1"'), "JS version 0.26.1");
 check(!js.includes("source: null"), "placeholder source removed");
 const bridge = fs.readFileSync(path.join(root,
   "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),

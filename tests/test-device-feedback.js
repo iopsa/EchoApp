@@ -191,9 +191,9 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.26.0")
+      && html.includes("Current version: 0.26.1")
       && html.includes('id="update-check"'),
-    "Settings Updates card checks GitHub on tap (0.26.0)");
+    "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
       && js.includes('source: "github.com/iopsa/EchoApp"'),
     "update source is the public GitHub repo");

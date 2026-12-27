@@ -86,6 +86,12 @@ def check(apk):
         f"{apk}: INTERNET permission missing"
     icons = [n for n in names if re.match(r"res/mipmap-[^/]+/ic_launcher(_round|_foreground)?\.png$", n)]
     assert len(icons) == 15, f"{apk}: {len(icons)} icon entries, expected 15"
+    # 0.26.1 user logo: APK icon bytes must equal source res icons
+    res = pathlib.Path(__file__).resolve().parent.parent / "src-tauri/gen/android/app/src/main/res"
+    for n in icons:
+        m = re.match(r"res/mipmap-(\w+?)(?:-v\d+)?/(ic_launcher(?:_round|_foreground)?\.png)$", n)
+        src = res / f"mipmap-{m.group(1)}" / m.group(2)
+        assert z.read(n) == src.read_bytes(), f"{apk}: icon {n} != source {src}"
     # JS interface name in frontend must match native registration
     main_js = pathlib.Path(__file__).resolve().parent.parent / "src" / "main.js"
     assert "window.LocalClone" in main_js.read_text()

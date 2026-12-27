@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <!-- Cloning is fully local. INTERNET (added in 0.26.0) is used
+    <!-- Cloning is fully local. INTERNET (added in 0.26.1) is used
          only for the in-app update check/download from the public
          GitHub releases, and only when the user taps Check /
          Download in Settings. The clone engine makes no network
@@ -17,6 +17,7 @@
 
     <application
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:theme="@style/Theme.localclone"
         android:allowBackup="false"
