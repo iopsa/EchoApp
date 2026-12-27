@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.4")
+      && html.includes("Current version: 0.27.5")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
@@ -206,7 +206,7 @@ check(kt.includes("setSupportZoom(false)")
     "update source is the public GitHub repo");
 }
 {
-  // 0.27.4: splash like the App Cloner video -- native, before
+  // 0.27.5: splash like the App Cloner video -- native, before
   // first frame, transparent window (launcher visible), one
   // 900 ms cycle then still, no text, no HTML overlay.
   const mainActivity = fs.readFileSync(path.join(root,
@@ -249,5 +249,17 @@ check(kt.includes("setSupportZoom(false)")
       && js.includes("await preloadAppsAndIcons();")
       && !js.includes("Promise.race([\n      preloadAppsAndIcons()"),
     "splash preloads ALL apps + ALL icons (retried) before Home");
+}
+{
+  const bridge3 = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),
+    "utf8");
+  check(bridge3.includes("LauncherApps")
+      && bridge3.includes("getActivityList")
+      && bridge3.includes("createPackageContext")
+      && bridge3.includes("splitAssetManager")
+      && bridge3.includes("decodeIconFromApkEntries")
+      && bridge3.includes("EchoAppIcon"),
+    "split-app icons: LauncherApps + package context + split assets + ZIP fallback, logged");
 }
 console.log("DEVICE FEEDBACK TESTS PASSED (" + n + " checks)");

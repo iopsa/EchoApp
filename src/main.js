@@ -2258,7 +2258,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.4",
+  currentVersion: "0.27.5",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {

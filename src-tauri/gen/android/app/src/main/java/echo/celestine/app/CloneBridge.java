@@ -10,6 +10,15 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ActivityInfo;
+import android.content.pm.LauncherActivityInfo;
+import android.content.pm.LauncherApps;
+import android.content.pm.ResolveInfo;
+import android.os.UserHandle;
+import android.content.res.AssetManager;
+import android.content.res.Configuration;
+import android.util.DisplayMetrics;
+import android.util.Log;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -57,6 +66,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.Enumeration;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -3750,47 +3762,112 @@ public class CloneBridge {
         }
     }
 
-    /** App icon PNG data URI with layered fallbacks: application
-     *  icon -> round icon resource -> icon resource at xxxhdpi ->
-     *  logo. A transparent render never wins over a later source. */
+    /** App icon PNG data URI with layered fallbacks. Split apps
+     *  (Pinterest/PLN/Point Coffee/Reze/Ruijie on device) keep icon
+     *  layers in config/density splits: getApplicationIcon() and
+     *  getResourcesForApplication() can return an adaptive drawable
+     *  whose layers throw NotFound/blank when drawn outside the
+     *  app's own LoadedApk resources, while other split apps
+     *  (SeaBank/Sheets/Shopee) keep a plain bitmap in base and work.
+     *  Chain: LauncherApps activity icon (what the launcher shows,
+     *  split-aware) -> launch ActivityInfo icon -> application icon
+     *  -> createPackageContext resources (split res dirs loaded)
+     *  -> AssetManager with base+every split added -> direct ZIP
+     *  entry decode from base/splits -> logo. Every failure is
+     *  logged (tag EchoAppIcon) instead of swallowed silently. */
     private String renderAppIconDataUri(String packageName, int size)
             throws Exception {
         PackageManager pm = activity.getPackageManager();
         ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
         java.util.List<Drawable> candidates = new ArrayList<>();
-        try { candidates.add(pm.getApplicationIcon(ai)); }
-        catch (Throwable ignored) {}
-        try { candidates.add(ai.loadUnbadgedIcon(pm)); }
-        catch (Throwable ignored) {}
+        java.util.List<String> sources = new ArrayList<>();
+        int density = Resources.getSystem().getDisplayMetrics().densityDpi;
+        // 1) LauncherApps: same path the launcher uses, split-aware.
         try {
-            Resources res = pm.getResourcesForApplication(ai);
-            int[] resIds = {ai.icon};
-            if (Build.VERSION.SDK_INT >= 25) {
-                // roundIcon is not a public ApplicationInfo field;
-                // icon resource at high density is the fallback.
+            LauncherApps la = (LauncherApps) activity
+                    .getSystemService(Context.LAUNCHER_APPS_SERVICE);
+            if (la != null) {
+                for (LauncherActivityInfo info : la.getActivityList(
+                        packageName, android.os.Process.myUserHandle())) {
+                    try {
+                        candidates.add(info.getIcon(density));
+                        sources.add("launcherApps");
+                    } catch (Throwable e) {
+                        Log.w("EchoAppIcon", packageName
+                                + " launcherApps: " + e);
+                    }
+                    try {
+                        candidates.add(info.getBadgedIcon(density));
+                        sources.add("launcherAppsBadged");
+                    } catch (Throwable ignored) {}
+                    break;
+                }
             }
-            for (int resId : resIds) {
-                if (resId == 0) continue;
-                try {
-                    candidates.add(res.getDrawableForDensity(resId,
-                            Resources.getSystem().getDisplayMetrics()
-                                    .densityDpi, null));
-                } catch (Throwable ignored) {}
-                try { candidates.add(res.getDrawable(resId, null)); }
-                catch (Throwable ignored) {}
+        } catch (Throwable e) {
+            Log.w("EchoAppIcon", packageName + " launcherApps: " + e);
+        }
+        // 2) Launch activity icon (may differ from application icon).
+        try {
+            Intent launch = pm.getLaunchIntentForPackage(packageName);
+            if (launch != null) {
+                ResolveInfo ri = pm.resolveActivity(launch, 0);
+                if (ri != null && ri.activityInfo != null) {
+                    ActivityInfo act = ri.activityInfo;
+                    try {
+                        candidates.add(act.loadIcon(pm));
+                        sources.add("activityLoadIcon");
+                    } catch (Throwable e) {
+                        Log.w("EchoAppIcon", packageName
+                                + " activityLoadIcon: " + e);
+                    }
+                    if (act.icon != 0 && act.icon != ai.icon) {
+                        addIconResourceCandidates(candidates, sources,
+                                pm, ai, act.icon, density, packageName);
+                    }
+                }
             }
-        } catch (Throwable ignored) {}
-        try { candidates.add(ai.loadLogo(pm)); }
+        } catch (Throwable e) {
+            Log.w("EchoAppIcon", packageName + " launchActivity: " + e);
+        }
+        // 3) Application icon / unbadged.
+        try { candidates.add(pm.getApplicationIcon(ai));
+              sources.add("applicationIcon"); }
+        catch (Throwable e) {
+            Log.w("EchoAppIcon", packageName + " appIcon: " + e); }
+        try { candidates.add(ai.loadUnbadgedIcon(pm));
+              sources.add("unbadged"); }
+        catch (Throwable ignored) {}
+        // 4) Icon resource via package-context + split AssetManager.
+        if (ai.icon != 0) {
+            addIconResourceCandidates(candidates, sources,
+                    pm, ai, ai.icon, density, packageName);
+        }
+        try { candidates.add(ai.loadLogo(pm)); sources.add("logo"); }
         catch (Throwable ignored) {}
         Bitmap best = null;
-        for (Drawable d : candidates) {
+        for (int i = 0; i < candidates.size(); i++) {
+            Drawable d = candidates.get(i);
             if (d == null) continue;
             Bitmap bmp = renderIconDrawable(d, size);
-            if (bmp == null) continue;
-            if (!bitmapMostlyTransparent(bmp)) { best = bmp; break; }
-            if (best == null) best = bmp; else bmp.recycle();
+            if (bmp == null || bitmapMostlyTransparent(bmp)) {
+                Log.w("EchoAppIcon", packageName + " blank from "
+                        + sources.get(i) + " ("
+                        + d.getClass().getSimpleName() + ")");
+                if (bmp != null) bmp.recycle();
+                continue;
+            }
+            best = bmp;
+            break;
+        }
+        // 5) Direct ZIP entry decode across base + splits.
+        if (best == null) {
+            best = decodeIconFromApkEntries(pm, ai, size, packageName);
         }
         if (best == null || bitmapMostlyTransparent(best)) {
+            Log.w("EchoAppIcon", packageName
+                    + " icon unavailable after all fallbacks, splits="
+                    + (ai.splitSourceDirs == null ? 0
+                            : ai.splitSourceDirs.length));
             throw new Exception("Icon unavailable.");
         }
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -3798,6 +3875,146 @@ public class CloneBridge {
         best.recycle();
         return "data:image/png;base64,"
                 + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+    }
+
+    /** Icon resource through split-aware resource loaders at
+     *  several density buckets (icon layers may live only in a
+     *  density config split, e.g. xxxhdpi). */
+    private void addIconResourceCandidates(
+            java.util.List<Drawable> candidates,
+            java.util.List<String> sources, PackageManager pm,
+            ApplicationInfo ai, int resId, int density,
+            String packageName) {
+        int[] densities = {density, 640, 480, 320, 240, 160};
+        java.util.List<Resources> loaders = new ArrayList<>();
+        java.util.List<String> loaderNames = new ArrayList<>();
+        try {
+            Context pkgCtx = activity.createPackageContext(
+                    packageName, Context.CONTEXT_IGNORE_SECURITY);
+            loaders.add(pkgCtx.getResources());
+            loaderNames.add("packageContext");
+        } catch (Throwable e) {
+            Log.w("EchoAppIcon", packageName + " pkgContext: " + e);
+        }
+        try {
+            AssetManager am = AssetManager.class.newInstance();
+            java.lang.reflect.Method add = AssetManager.class
+                    .getMethod("addAssetPath", String.class);
+            add.invoke(am, ai.sourceDir);
+            if (ai.splitSourceDirs != null) {
+                for (String split : ai.splitSourceDirs) {
+                    add.invoke(am, split);
+                }
+            }
+            DisplayMetrics dm = new DisplayMetrics();
+            dm.setTo(Resources.getSystem().getDisplayMetrics());
+            loaders.add(new Resources(am, dm,
+                    new Configuration(Resources.getSystem()
+                            .getConfiguration())));
+            loaderNames.add("splitAssetManager");
+        } catch (Throwable e) {
+            Log.w("EchoAppIcon", packageName + " splitAssets: " + e);
+        }
+        try {
+            loaders.add(pm.getResourcesForApplication(ai));
+            loaderNames.add("resourcesForApplication");
+        } catch (Throwable ignored) {}
+        for (int li = 0; li < loaders.size(); li++) {
+            Resources res = loaders.get(li);
+            for (int d : densities) {
+                try {
+                    Drawable dr = res.getDrawableForDensity(resId, d, null);
+                    if (dr != null) {
+                        candidates.add(dr);
+                        sources.add(loaderNames.get(li) + "@" + d);
+                    }
+                } catch (Throwable e) {
+                    Log.w("EchoAppIcon", packageName + " "
+                            + loaderNames.get(li) + "@" + d + ": " + e);
+                }
+            }
+            try {
+                Drawable dr = res.getDrawable(resId, null);
+                if (dr != null) {
+                    candidates.add(dr);
+                    sources.add(loaderNames.get(li));
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Last resort: find the icon entry by resource entry name in
+     *  base + split APK ZIPs (mipmap/drawable, png/webp) and decode
+     *  the largest. Covers icons whose drawable XML references
+     *  layers in splits that resource loading cannot resolve. */
+    private Bitmap decodeIconFromApkEntries(PackageManager pm,
+            ApplicationInfo ai, int size, String packageName) {
+        java.util.Set<String> names = new HashSet<>();
+        try {
+            Resources res = pm.getResourcesForApplication(ai);
+            if (ai.icon != 0) names.add(res.getResourceEntryName(ai.icon));
+        } catch (Throwable ignored) {}
+        names.add("ic_launcher");
+        names.add("ic_launcher_round");
+        names.add("ic_launcher_foreground");
+        names.add("icon");
+        java.util.List<String> apks = new ArrayList<>();
+        apks.add(ai.sourceDir);
+        if (ai.splitSourceDirs != null) {
+            apks.addAll(Arrays.asList(ai.splitSourceDirs));
+        }
+        Bitmap best = null;
+        long bestArea = 0;
+        for (String apk : apks) {
+            try (ZipFile zip = new ZipFile(apk)) {
+                Enumeration<? extends ZipEntry> en = zip.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry entry = en.nextElement();
+                    String name = entry.getName();
+                    if (!name.startsWith("res/")) continue;
+                    String base = name.substring(
+                            name.lastIndexOf('/') + 1);
+                    int dot = base.lastIndexOf('.');
+                    if (dot <= 0) continue;
+                    String stem = base.substring(0, dot);
+                    String ext = base.substring(dot + 1)
+                            .toLowerCase(Locale.ROOT);
+                    if (!names.contains(stem)) continue;
+                    if (!ext.equals("png") && !ext.equals("webp")
+                            && !ext.equals("jpg")) continue;
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        byte[] bytes = readCapped(in, MAX_ICON_BYTES,
+                                "icon entry");
+                        Bitmap bmp = BitmapFactory.decodeByteArray(
+                                bytes, 0, bytes.length);
+                        if (bmp == null) continue;
+                        long area = (long) bmp.getWidth()
+                                * bmp.getHeight();
+                        if (area > bestArea
+                                && !bitmapMostlyTransparent(bmp)) {
+                            if (best != null) best.recycle();
+                            best = bmp;
+                            bestArea = area;
+                        } else {
+                            bmp.recycle();
+                        }
+                    } catch (Throwable e) {
+                        Log.w("EchoAppIcon", packageName + " zip "
+                                + name + ": " + e);
+                    }
+                }
+            } catch (Throwable e) {
+                Log.w("EchoAppIcon", packageName + " zip " + apk
+                        + ": " + e);
+            }
+        }
+        if (best == null) return null;
+        if (best.getWidth() == size && best.getHeight() == size) {
+            return best;
+        }
+        Bitmap scaled = Bitmap.createScaledBitmap(best, size, size, true);
+        if (scaled != best) best.recycle();
+        return scaled;
     }
 
     /** One app icon as a 96px PNG data URI, cached. Bounded threads. */
