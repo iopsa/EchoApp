@@ -52,6 +52,9 @@ function sanitizeRecord(c) {
     ? c.splitNames.filter(x => typeof x === "string").slice(0, 64)
         .map(x => x.slice(0, 200)) : undefined;
   rec.signerFingerprint = capStr(c.signerFingerprint, 200) || undefined;
+  rec.iconDataUri = (typeof c.iconDataUri === "string"
+    && c.iconDataUri.startsWith("data:image/")
+    && c.iconDataUri.length <= 400000) ? c.iconDataUri : undefined;
   rec.lastFailure = capStr(c.lastFailure, 500) || undefined;
   rec.splitCount = Number.isFinite(c.splitCount) && c.splitCount >= 0
     ? Math.min(63, Math.floor(c.splitCount)) : 0;
@@ -273,7 +276,16 @@ function waitForBridge(method, timeoutMs) {
     })();
   });
 }
+const progressHandlers = {};
+window.__cloneProgress = (id, json) => {
+  const fn = progressHandlers[id];
+  if (!fn) return;
+  try { fn(JSON.parse(json)); } catch (e) {}
+};
 async function bridgeCall(method, ...args) {
+  return bridgeCallP(method, null, ...args);
+}
+async function bridgeCallP(method, onProgress, ...args) {
   if (!window.LocalClone || typeof window.LocalClone[method] !== "function") {
     const ready = await waitForBridge(method, 10000);
     if (!ready) throw new Error("Native bridge unavailable (not running in the Android app).");
@@ -283,6 +295,7 @@ async function bridgeCall(method, ...args) {
     const timeoutMs = BRIDGE_TIMEOUTS_MS[method] || BRIDGE_USER_TIMEOUT_MS;
     const timer = setTimeout(() => {
       delete pending[id];
+      delete progressHandlers[id];
       // Honest timeout: native work is not cancelled by this timer.
       // It may still be running, or may already have finished, so
       // the user must check before retrying (a blind retry could
@@ -298,6 +311,12 @@ async function bridgeCall(method, ...args) {
       badgeRecheckQueued = true;
       reject(err);
     }, timeoutMs);
+    pending[id] = { resolve, reject, timer };
+    if (onProgress) progressHandlers[id] = onProgress;
+    const settleCleanup = () => { delete progressHandlers[id]; };
+    const origResolve = resolve, origReject = reject;
+    resolve = v => { settleCleanup(); origResolve(v); };
+    reject = e => { settleCleanup(); origReject(e); };
     pending[id] = { resolve, reject, timer };
     try {
       window.LocalClone[method](id, ...args);
@@ -907,6 +926,8 @@ $("create-clone").addEventListener("click", async () => {
             updated: new Date().toISOString(),
             splitNames: picked.splitNames || fresh.splitNames || [],
             signerFingerprint: keyFingerprint || fresh.signerFingerprint,
+            iconDataUri: (options.usePickedIcon && options.replacementIconDataUri)
+              || picked.sourceIcon || fresh.iconDataUri,
             incomplete: false,
             options,
             log: capLog((fresh.log || []).concat(
@@ -921,6 +942,8 @@ $("create-clone").addEventListener("click", async () => {
             sourceVersionCode: r.sourceVersionCode != null ? r.sourceVersionCode : picked.versionCode,
             sourceVersionName: r.sourceVersionName || picked.versionName || "",
             splitNames: picked.splitNames || [],
+            iconDataUri: (options.usePickedIcon && options.replacementIconDataUri)
+              || picked.sourceIcon || undefined,
             signerFingerprint: keyFingerprint || undefined,
             options,
             log: capLog(fullLog)
@@ -1026,7 +1049,8 @@ async function checkCloneUpdates() {
   const pendingPkgs = records
     .filter(c => c.pendingSourceVersionCode > 0 || c.status === "installer opened")
     .map(c => c.pkg);
-  const query = [...new Set(originals.concat(pendingPkgs))];
+  const clonePkgs = records.map(c => c.pkg).filter(Boolean);
+  const query = [...new Set(originals.concat(pendingPkgs, clonePkgs))];
   if (!query.length) { renderClones(); return; }
   checkingUpdates = true;
   try {
@@ -1157,7 +1181,7 @@ function promotePendingUpdates(versions) {
 // Re-clone one record from its installed original and open the installer.
 // Caller owns the loading overlay; throws/returns {ok,error} per clone so
 // a batch can continue past individual failures.
-async function updateOneClone(c) {
+async function updateOneClone(c, onProgress) {
   // Version installed before this update, for promotion proof when
   // a versionCode override makes the new version ambiguous.
   let previousCloneVersionCode = 0;
@@ -1168,7 +1192,10 @@ async function updateOneClone(c) {
       previousCloneVersionCode = bv.versionCode;
     }
   } catch (e) { /* lastUpdateTime proof still applies */ }
-  const sel = await bridgeCall("selectInstalledApp", c.originalPackage);
+  if (onProgress) onProgress({ pct: 3, label: "Preparing…" });
+  const sel = await bridgeCallP("selectInstalledApp",
+    pr => onProgress && onProgress({ pct: 3 + (pr.pct || 0) * 0.22,
+      label: pr.label || "Copying app…" }), c.originalPackage);
   if (!sel.ok) return { ok: false, error: sel.error };
   const options = Object.assign({}, c.options);
   if (options.iconBadgeNumber > 0) options.iconBadgeNumber = c.number;
@@ -1178,7 +1205,11 @@ async function updateOneClone(c) {
     warnings.push("Stored " + options.strippedImages.join(", ")
       + " was too large. Original image used.");
   }
-  const r = await bridgeCall("createClone", c.name, c.number, c.pkg, JSON.stringify(options));
+  if (onProgress) onProgress({ pct: 28, label: "Building clone…" });
+  const r = await bridgeCallP("createClone",
+    pr => onProgress && onProgress({ pct: 28 + (pr.pct || 0) * 0.5,
+      label: pr.label || "Building clone…" }),
+    c.name, c.number, c.pkg, JSON.stringify(options));
   if (!r.ok) return { ok: false, error: r.error };
   warnings.push(...(r.warnings || []));
   const newSourceCode = r.sourceVersionCode != null ? r.sourceVersionCode : sel.versionCode;
@@ -1204,6 +1235,7 @@ async function updateOneClone(c) {
     rec.splitNames = sel.splitNames || rec.splitNames || [];
     rec.signerFingerprint = keyFingerprint || rec.signerFingerprint;
     rec.incomplete = false;
+    if (sel.sourceIcon) rec.iconDataUri = sel.sourceIcon;
     delete rec.lastFailure;
     clearLastFailure(c.pkg);
     invalidateIconCache(c.pkg);
@@ -1216,7 +1248,11 @@ async function updateOneClone(c) {
     if (!save(list)) warnings.push("Record not saved (storage full).");
     else if (saveWarningText(c.pkg)) warnings.push(saveWarningText(c.pkg).trim());
   }
-  const inst = await bridgeCall("installClone", JSON.stringify(r.paths || [r.path]));
+  if (onProgress) onProgress({ pct: 82, label: "Opening installer…" });
+  const inst = await bridgeCallP("installClone",
+    pr => onProgress && onProgress({ pct: 82 + (pr.pct || 0) * 0.17,
+      label: pr.label || "Installing…" }),
+    JSON.stringify(r.paths || [r.path]));
   if (!inst.ok) {
     const l2 = load();
     const rec2 = l2.find(x => x.pkg === c.pkg);
@@ -1297,12 +1333,24 @@ async function updateClones(records) {
     showStopButton(total > 1);
     for (let i = 0; i < records.length; i++) {
       const c = records[i];
-      setLoading("Updating " + (i + 1) + " of " + total + ": " + c.name + " #" + c.number,
-        "Confirm each install.",
-        { pct: i / total * 100,
-          label: "Clone " + (i + 1) + "/" + total + " · " + Math.round(i / total * 100) + "%" });
+      const startedAt = Date.now();
+      let curPct = 0, curLabel = "Preparing…";
+      const paint = () => {
+        const overall = (i + curPct / 100) / total * 100;
+        const secs = Math.round((Date.now() - startedAt) / 1000);
+        setLoading("Updating " + (i + 1) + " of " + total + ": " + c.name + " #" + c.number,
+          curLabel + " (" + secs + "s)",
+          { pct: overall,
+            label: "Clone " + (i + 1) + "/" + total + " · " + Math.round(overall) + "%" });
+      };
+      paint();
+      const ticker = setInterval(paint, 1000);
       try {
-        const r = await updateOneClone(c);
+        const r = await updateOneClone(c, pr => {
+          curPct = Math.max(curPct, Math.min(99, pr.pct || 0));
+          if (pr.label) curLabel = pr.label;
+          paint();
+        });
         if (r.warnings) warnings.push(...r.warnings);
         if (r.ok) {
           done++;
@@ -1312,6 +1360,7 @@ async function updateClones(records) {
           // updated; remaining clones keep their update badge.
           opened++;
           notAttempted = total - i - 1;
+          clearInterval(ticker);
           break;
         } else {
           failures.push(c.name + " #" + c.number + ": " + friendlyError(r.error));
@@ -1321,6 +1370,7 @@ async function updateClones(records) {
         failures.push(c.name + " #" + c.number + ": " + friendlyError(e));
         persistLastFailure(c.pkg, friendlyError(e));
       }
+      clearInterval(ticker);
       if (stopAfterCurrent && i < records.length - 1) {
         notAttempted = records.length - i - 1;
         break;
@@ -1569,6 +1619,8 @@ function renderClones() {
     li.appendChild(top);
     const actions = document.createElement("div");
     actions.className = "clone-actions";
+    const cloneInstalled = cloneVersions[c.pkg]
+      ? cloneVersions[c.pkg].installed === true : null;
     if (info.available) {
       const upd = document.createElement("button");
       upd.className = "update-btn";
@@ -1576,36 +1628,28 @@ function renderClones() {
       upd.setAttribute("aria-label", "Update " + c.name + " #" + c.number + " (" + c.pkg + ")");
       upd.addEventListener("click", () => updateClones([c]));
       actions.appendChild(upd);
-    }
-    if (!c.path || c.incomplete) {
-      const rebuild = document.createElement("button");
-      rebuild.className = "update-btn";
-      rebuild.textContent = "Rebuild";
-      rebuild.setAttribute("aria-label", "Rebuild " + c.name + " #" + c.number + " (" + c.pkg + ")");
-      rebuild.addEventListener("click", () => rebuildClone(c));
-      actions.appendChild(rebuild);
-    }
-    if (c.path && !c.incomplete) {
+    } else if (cloneInstalled === false) {
       const install = document.createElement("button");
       install.textContent = "Install";
       install.setAttribute("aria-label", "Install " + c.name + " #" + c.number + " (" + c.pkg + ")");
       install.addEventListener("click", async () => {
+        if (!c.path || c.incomplete) { rebuildClone(c); return; }
         install.disabled = true;
         try {
           const result = await withLoading("Opening installer…", "Installing " + c.name + " #" + c.number + ".", async () => {
             const openedAt = Date.now();
-            const r = await bridgeCall("installClone", JSON.stringify(c.paths || [c.path]));
+            const r = await bridgeCallP("installClone", pr =>
+              setLoading("Installing " + c.name + "…", pr.label || "Installing…",
+                { pct: pr.pct || 0, label: Math.round(pr.pct || 0) + "%" }),
+              JSON.stringify(c.paths || [c.path]));
             if (!r.ok) {
               persistLastFailure(c.pkg, friendlyError(r.error));
               toast(friendlyError(r.error));
             } else if (installOpenedOnly(r)) {
               const l = load();
               const rec = l.find(x => x.pkg === c.pkg);
-              if (rec && !(rec.pendingSourceVersionCode > 0)) {
+              if (rec) {
                 rec.status = "installer opened";
-                rec.installOpenedAt = openedAt;
-                save(l);
-              } else if (rec) {
                 rec.installOpenedAt = openedAt;
                 save(l);
               }
@@ -1625,22 +1669,6 @@ function renderClones() {
       });
       actions.appendChild(install);
     }
-    const editBtn = document.createElement("button");
-    editBtn.textContent = "Edit";
-    editBtn.setAttribute("aria-label",
-      "Edit " + c.name + " #" + c.number + " (" + c.pkg + ") in place");
-    editBtn.addEventListener("click", () => editClone(c));
-    actions.appendChild(editBtn);
-    const logBtn = document.createElement("button");
-    logBtn.textContent = "Log";
-    logBtn.setAttribute("aria-label", "Log for " + c.name + " #" + c.number + " (" + c.pkg + ")");
-    logBtn.addEventListener("click", () => showCloneLog(c));
-    actions.appendChild(logBtn);
-    const dataBtn = document.createElement("button");
-    dataBtn.textContent = "Data";
-    dataBtn.setAttribute("aria-label", "Data for " + c.name + " #" + c.number + " (" + c.pkg + ")");
-    dataBtn.addEventListener("click", () => cloneDataDialog(c));
-    actions.appendChild(dataBtn);
     const del = document.createElement("button");
     del.className = "danger";
     del.textContent = "Delete";
@@ -1845,9 +1873,49 @@ function applyPicked(r) {
 // search filtering are instant and intentionally show no overlay.
 let appsStale = false;
 let loadAppsRetryTimer = null;
+let preloadAppsPromise = null;
+// Startup preload: installed apps + every icon fetched in the
+// background and cached, so Apps opens instantly. Only the
+// Reload list button refreshes afterwards.
+function preloadAppsAndIcons() {
+  if (preloadAppsPromise || installedApps) return preloadAppsPromise;
+  preloadAppsPromise = (async () => {
+    try {
+      const r = await bridgeCall("listInstalledApps");
+      if (!r.ok) return;
+      installedApps = r.apps || [];
+      appsStale = false;
+      if (document.body.dataset.screen === "apps") renderApps();
+      const iconJobs = [];
+      for (const a of visibleInstalledApps()) {
+        const cacheKey = a.packageName + "|" + (a.versionCode || "")
+          + "|" + (a.lastUpdateTime || "");
+        if (iconCacheJs.has(cacheKey)) continue;
+        iconJobs.push(queueIconLoad(() => bridgeCall("getAppIcon", a.packageName))
+          .then(ir => {
+            if (ir && ir.ok && ir.icon
+                && String(ir.icon).startsWith("data:image/")) {
+              iconCacheJs.set(cacheKey, ir.icon);
+              while (iconCacheJs.size > 400) {
+                iconCacheJs.delete(iconCacheJs.keys().next().value);
+              }
+            }
+          }).catch(() => {}));
+      }
+      await Promise.allSettled(iconJobs);
+      if (document.body.dataset.screen === "apps") renderApps();
+    } catch (e) { /* Apps screen loads normally on open */ }
+    finally { preloadAppsPromise = null; }
+  })();
+  return preloadAppsPromise;
+}
 async function loadApps(force) {
   if (loadAppsRetryTimer) { clearInterval(loadAppsRetryTimer); loadAppsRetryTimer = null; }
   if (installedApps && !force) { renderApps(); return; }
+  if (!force && preloadAppsPromise) {
+    await preloadAppsPromise;
+    if (installedApps) { renderApps(); return; }
+  }
   const btn = $("apps-reload");
   btn.disabled = true;
   try {
@@ -1974,7 +2042,7 @@ function renderApps() {
     // unreliable in the device WebView: letter placeholders stayed);
     // the observer handles the rest as the user scrolls, and without
     // an observer every icon loads through the capped queue.
-    if (!iconObserver || i < 24) loadIcon(iconBox);
+    if (!iconObserver || i < 60) loadIcon(iconBox);
     else iconObserver.observe(iconBox);
   });
   ul.appendChild(fragment);
@@ -1997,7 +2065,7 @@ async function loadIcon(box, attempt) {
       }
       uri = r.icon;
       iconCacheJs.set(cacheKey, uri);
-      while (iconCacheJs.size > 120) {
+      while (iconCacheJs.size > 400) {
         iconCacheJs.delete(iconCacheJs.keys().next().value);
       }
     }
@@ -2010,10 +2078,12 @@ async function loadIcon(box, attempt) {
     box.dataset.iconLoaded = "1";
     box.classList.remove("loading");
   } catch (e) {
-    // One retry: a transient bridge/queue failure must not leave a
-    // permanent letter placeholder for a visible app.
-    if (!attempt && box.isConnected) {
-      setTimeout(() => { if (box.isConnected) loadIcon(box, 1); }, 900);
+    // Retries with backoff: a transient bridge/queue failure must
+    // not leave a permanent letter placeholder for a visible app.
+    if ((attempt || 0) < 3 && box.isConnected) {
+      const next = (attempt || 0) + 1;
+      setTimeout(() => { if (box.isConnected) loadIcon(box, next); },
+        700 * next);
     } else {
       box.classList.remove("loading"); /* initial letter stays visible */
     }
@@ -2113,7 +2183,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.0",
+  currentVersion: "0.27.1",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -4018,8 +4088,8 @@ function canInstallNow() {
 // so the native check is "storage ready"; a future native
 // storageAccessGranted()/requestStorageAccess() bridge method is
 // used automatically when present. Preview mock simulates both.
-let setupLocked = true;
-let setupState = { install: false, storage: false, checking: true };
+let setupLocked = safeGet("echoapp-setup-complete") !== "1";
+let setupState = { install: !setupLocked, storage: !setupLocked, checking: setupLocked };
 function isPreviewBridge() {
   try { return !!(window.LocalClone && window.LocalClone.isPreview === true); }
   catch (e) { return false; }
@@ -4059,6 +4129,7 @@ function renderSetupGate() {
   $("setup-continue").disabled =
     setupState.checking || !setupState.install || !setupState.storage;
   gate.hidden = !setupLocked;
+  if (setupLocked) document.documentElement.classList.remove("setup-done");
   document.body.classList.toggle("setup-locked", setupLocked);
   document.querySelectorAll("header.appbar, main, nav.tabbar").forEach(el => {
     if (setupLocked) el.setAttribute("inert", "");
@@ -4072,10 +4143,11 @@ async function refreshSetupGate() {
   const install = canInstallNow();
   const storage = await storageAccessGranted();
   setupState = { install, storage, checking: false };
-  if (install && storage && !wasLocked) setupLocked = false;
-  else if (install && storage && safeGet("echoapp-setup-complete") === "1") {
-    setupLocked = false; // already set up on an earlier launch
-  } else setupLocked = true;
+  const complete = safeGet("echoapp-setup-complete") === "1";
+  // Already set up + install permission still granted: never lock
+  // (storage here is app-storage readiness, not a runtime grant).
+  if (install && (storage || complete)) setupLocked = false;
+  else setupLocked = true;
   renderSetupGate();
   return setupState;
 }
@@ -4330,8 +4402,29 @@ function queueIconLoad(fn) {
   });
 }
 function queueCloneIcon(box, clone) {
-  // Real clone icon when installed/readable; letter fallback stays.
-  setTimeout(() => { if (box.isConnected) loadIcon(box); }, 0);
+  setTimeout(async () => {
+    if (!box.isConnected) return;
+    const saved = clone.iconDataUri
+      || (clone.options && clone.options.usePickedIcon
+        && clone.options.replacementIconDataUri);
+    if (saved && String(saved).startsWith("data:image/")) {
+      const img = document.createElement("img");
+      img.alt = ""; img.src = saved;
+      box.textContent = ""; box.appendChild(img);
+      box.dataset.iconLoaded = "1";
+      return;
+    }
+    // Installed clone icon first, original app icon as fallback
+    // (clone not installed yet / icon unreadable): logo, not letter.
+    for (const pkg of [clone.pkg, clone.originalPackage]) {
+      if (!pkg) continue;
+      box.dataset.pkg = pkg;
+      box.dataset.cacheKey = pkg + "|" + (clone.sourceVersionCode || "");
+      delete box.dataset.iconLoaded;
+      await loadIcon(box, 2);
+      if (box.dataset.iconLoaded === "1") return;
+    }
+  }, 0);
 }
 async function rebuildClone(c) {
   if (!c.originalPackage) {
@@ -4867,6 +4960,25 @@ try {
 } catch (e) { /* non-fatal */ }
 try { renderClones(); } catch (e) { /* keep startup going */ }
 checkCloneUpdates(); // pill badge count on startup, before opening Cloned
+// Startup splash stays up while apps + icons preload, then fades
+// into the app (or setup gate). Safety cap only prevents a stuck
+// bridge from locking the user out; preload continues behind it.
+(async () => {
+  const started = Date.now();
+  try {
+    await Promise.race([
+      preloadAppsAndIcons(),
+      new Promise(resolve => setTimeout(resolve, 25000))
+    ]);
+  } catch (e) { /* enter app; Apps can reload */ }
+  const wait = Math.max(0, 1000 - (Date.now() - started));
+  if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+  const splash = $("startup-splash");
+  if (splash) {
+    splash.classList.add("done");
+    setTimeout(() => splash.remove(), 400);
+  }
+})();
 restoreFromMirrors();
 // The native bridge may attach after the first script run (slow
 // Tauri/WebView start). If it was missing, retry key status and the
@@ -4881,7 +4993,7 @@ restoreFromMirrors();
       restoreFromMirrors();
       refreshKeyStatus();
       refreshSetupGate();
-      if (document.body.dataset.screen === "apps") loadApps(true);
+      preloadAppsAndIcons();
       badgeRecheckQueued = true;
       if (!busy) { badgeRecheckQueued = false; checkCloneUpdates(); }
     } else if (attempts >= 120) {

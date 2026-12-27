@@ -19,6 +19,9 @@ import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.AdaptiveIconDrawable;
+import android.graphics.drawable.BitmapDrawable;
+import android.content.res.Resources;
 import android.media.ExifInterface;
 import android.os.Handler;
 import android.os.Looper;
@@ -309,6 +312,26 @@ public class CloneBridge {
                 try {
                     view.evaluateJavascript(js, null);
                 } catch (Throwable ignored) {}
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    /** Live progress for a pending bridge call (overlay % + label).
+     *  Throttled by callers; never settles the promise. */
+    private void progress(String id, int pct, String label) {
+        WebView view = webView;
+        if (view == null || id == null) return;
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("pct", Math.max(0, Math.min(100, pct)));
+            o.put("label", label == null ? "" : label);
+            String js = "window.__cloneProgress && window.__cloneProgress("
+                    + JSONObject.quote(id) + ","
+                    + JSONObject.quote(o.toString()) + ")";
+            activity.runOnUiThread(() -> {
+                try { view.evaluateJavascript(js, null); }
+                catch (Throwable ignored) {}
             });
         } catch (Throwable ignored) {}
     }
@@ -3130,8 +3153,17 @@ public class CloneBridge {
     /** Streaming copy with a hard cap; read()==0 never truncates. */
     private static long copyStream(InputStream in, OutputStream out,
                                    long maxBytes, String label) throws Exception {
+        return copyStream(in, out, maxBytes, label, null);
+    }
+
+    interface CopyProgress { void onBytes(long copied); }
+
+    private static long copyStream(InputStream in, OutputStream out,
+                                   long maxBytes, String label,
+                                   CopyProgress onProgress) throws Exception {
         byte[] buf = new byte[64 * 1024];
         long total = 0;
+        long lastReport = 0;
         int n;
         while ((n = in.read(buf)) != -1) {
             if (n == 0) continue;
@@ -3141,8 +3173,13 @@ public class CloneBridge {
                         + (maxBytes / (1024 * 1024)) + " MB)");
             }
             out.write(buf, 0, n);
+            if (onProgress != null && total - lastReport >= 4L * 1024 * 1024) {
+                lastReport = total;
+                onProgress.onBytes(total);
+            }
         }
         out.flush();
+        if (onProgress != null) onProgress.onBytes(total);
         return total;
     }
 
@@ -3172,6 +3209,23 @@ public class CloneBridge {
         try (InputStream in = new FileInputStream(src);
              FileOutputStream out = new FileOutputStream(dest)) {
             long total = copyStream(in, out, maxBytes, "source file");
+            out.getFD().sync();
+            return total;
+        } catch (Throwable e) {
+            deleteQuietly(dest);
+            if (e instanceof Exception) throw (Exception) e;
+            throw new Exception(errMsg(e));
+        }
+    }
+
+    private static long copyFileProgress(File src, File dest,
+                                         long maxBytes,
+                                         CopyProgress onProgress)
+            throws Exception {
+        try (InputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dest)) {
+            long total = copyStream(in, out, maxBytes, "source file",
+                    onProgress);
             out.getFD().sync();
             return total;
         } catch (Throwable e) {
@@ -3373,18 +3427,8 @@ public class CloneBridge {
     private void addRenderedSourceIcon(JSONObject o, PackageInfo info) {
         try {
             if (o.has("sourceIcon") || info == null || info.applicationInfo == null) return;
-            Drawable icon = activity.getPackageManager()
-                    .getApplicationIcon(info.applicationInfo);
-            int size = 192;
-            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bmp);
-            icon.setBounds(0, 0, size, size);
-            icon.draw(canvas);
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, baos);
-            bmp.recycle();
-            o.put("sourceIcon", "data:image/png;base64,"
-                    + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP));
+            o.put("sourceIcon",
+                    renderAppIconDataUri(info.packageName, 192));
         } catch (Throwable ignored) {}
     }
 
@@ -3543,6 +3587,134 @@ public class CloneBridge {
         });
     }
 
+
+    /** Draw any icon drawable (adaptive/vector/bitmap/layer/inset)
+     *  to a square bitmap. Adaptive icons are composed manually
+     *  (background full-bleed + foreground in the 72/108 safe zone,
+     *  monochrome tinted as fallback) because direct draw() of some
+     *  OEM adaptive/vector icons yields a blank/transparent result. */
+    private static Bitmap renderIconDrawable(Drawable icon, int size) {
+        if (icon == null) return null;
+        Bitmap bmp = Bitmap.createBitmap(size, size,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        try {
+            Drawable d = icon.mutate();
+            d.setAlpha(255);
+            d.setVisible(true, true);
+            if (Build.VERSION.SDK_INT >= 26
+                    && d instanceof AdaptiveIconDrawable) {
+                AdaptiveIconDrawable ad = (AdaptiveIconDrawable) d;
+                Drawable bg = ad.getBackground();
+                Drawable fg = ad.getForeground();
+                if (bg != null) {
+                    Drawable b = bg.mutate();
+                    b.setAlpha(255);
+                    b.setBounds(0, 0, size, size);
+                    b.draw(canvas);
+                }
+                if (fg == null && Build.VERSION.SDK_INT >= 33) {
+                    try { fg = ad.getMonochrome(); }
+                    catch (Throwable ignored) {}
+                    if (fg != null) {
+                        fg = fg.mutate();
+                        fg.setTint(0xFF333333);
+                    }
+                }
+                if (fg != null) {
+                    Drawable f = fg.mutate();
+                    f.setAlpha(255);
+                    int inset = Math.round(size * 18f / 108f);
+                    f.setBounds(-inset, -inset,
+                            size + inset, size + inset);
+                    f.draw(canvas);
+                }
+            } else if (d instanceof BitmapDrawable
+                    && ((BitmapDrawable) d).getBitmap() != null) {
+                Bitmap src = ((BitmapDrawable) d).getBitmap();
+                if (Build.VERSION.SDK_INT >= 26
+                        && src.getConfig() == Bitmap.Config.HARDWARE) {
+                    src = src.copy(Bitmap.Config.ARGB_8888, false);
+                }
+                if (src != null) {
+                    Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG
+                            | Paint.ANTI_ALIAS_FLAG);
+                    canvas.drawBitmap(src, null,
+                            new android.graphics.Rect(0, 0, size, size),
+                            paint);
+                }
+            } else {
+                d.setBounds(0, 0, size, size);
+                d.draw(canvas);
+            }
+        } catch (Throwable ignored) {}
+        return bmp;
+    }
+
+    private static boolean bitmapMostlyTransparent(Bitmap bmp) {
+        if (bmp == null) return true;
+        try {
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            int[] px = new int[w * h];
+            bmp.getPixels(px, 0, w, 0, 0, w, h);
+            int visible = 0;
+            for (int c : px) if ((c >>> 24) > 16) visible++;
+            return visible < px.length / 200; // <0.5% visible
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /** App icon PNG data URI with layered fallbacks: application
+     *  icon -> round icon resource -> icon resource at xxxhdpi ->
+     *  logo. A transparent render never wins over a later source. */
+    private String renderAppIconDataUri(String packageName, int size)
+            throws Exception {
+        PackageManager pm = activity.getPackageManager();
+        ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+        java.util.List<Drawable> candidates = new ArrayList<>();
+        try { candidates.add(pm.getApplicationIcon(ai)); }
+        catch (Throwable ignored) {}
+        try { candidates.add(ai.loadUnbadgedIcon(pm)); }
+        catch (Throwable ignored) {}
+        try {
+            Resources res = pm.getResourcesForApplication(ai);
+            int[] resIds = {ai.icon};
+            if (Build.VERSION.SDK_INT >= 25) {
+                // roundIcon is not a public ApplicationInfo field;
+                // icon resource at high density is the fallback.
+            }
+            for (int resId : resIds) {
+                if (resId == 0) continue;
+                try {
+                    candidates.add(res.getDrawableForDensity(resId,
+                            Resources.getSystem().getDisplayMetrics()
+                                    .densityDpi, null));
+                } catch (Throwable ignored) {}
+                try { candidates.add(res.getDrawable(resId, null)); }
+                catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        try { candidates.add(ai.loadLogo(pm)); }
+        catch (Throwable ignored) {}
+        Bitmap best = null;
+        for (Drawable d : candidates) {
+            if (d == null) continue;
+            Bitmap bmp = renderIconDrawable(d, size);
+            if (bmp == null) continue;
+            if (!bitmapMostlyTransparent(bmp)) { best = bmp; break; }
+            if (best == null) best = bmp; else bmp.recycle();
+        }
+        if (best == null || bitmapMostlyTransparent(best)) {
+            throw new Exception("Icon unavailable.");
+        }
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        best.compress(Bitmap.CompressFormat.PNG, 100, baos);
+        best.recycle();
+        return "data:image/png;base64,"
+                + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+    }
+
     /** One app icon as a 96px PNG data URI, cached. Bounded threads. */
     @JavascriptInterface
     public void getAppIcon(String callbackId, String packageName) {
@@ -3564,18 +3736,7 @@ public class CloneBridge {
                     cached = iconCache.get(cacheKey);
                 }
                 if (cached == null) {
-                    PackageManager pm = activity.getPackageManager();
-                    Drawable icon = pm.getApplicationIcon(packageName);
-                    int size = 96;
-                    Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-                    Canvas canvas = new Canvas(bmp);
-                    icon.setBounds(0, 0, size, size);
-                    icon.draw(canvas);
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    bmp.compress(Bitmap.CompressFormat.PNG, 100, baos);
-                    bmp.recycle();
-                    cached = "data:image/png;base64,"
-                            + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                    cached = renderAppIconDataUri(packageName, 144);
                     synchronized (iconCache) {
                         iconCache.put(cacheKey, cached);
                     }
@@ -3626,16 +3787,37 @@ public class CloneBridge {
                 sessionDir = new File(inputDir, "session-" + UUID.randomUUID());
                 sessionDir.mkdirs();
                 long cap = apkCopyCap(inputDir);
+                long copyTotal = new File(ai.sourceDir).length();
+                if (ai.splitSourceDirs != null) {
+                    for (String s : ai.splitSourceDirs) {
+                        copyTotal += new File(s).length();
+                    }
+                }
+                final long[] copiedSoFar = {0};
+                final long copyTotalF = Math.max(1, copyTotal);
+                progress(callbackId, 2, "Copying app…");
                 File dest = new File(sessionDir, "source.apk");
-                cap -= copyFile(new File(ai.sourceDir), dest, cap);
+                cap -= copyFileProgress(new File(ai.sourceDir), dest, cap,
+                        done -> progress(callbackId,
+                                (int) ((copiedSoFar[0] + done) * 100
+                                        / copyTotalF),
+                                "Copying app…"));
+                copiedSoFar[0] += dest.length();
                 List<File> splits = new ArrayList<>();
                 List<String> splitNames = new ArrayList<>();
                 long totalSize = dest.length();
                 if (ai.splitSourceDirs != null) {
                     for (int i = 0; i < ai.splitSourceDirs.length; i++) {
                         File splitDest = new File(sessionDir, "split" + i + ".apk");
-                        cap -= copyFile(new File(ai.splitSourceDirs[i]),
-                                splitDest, cap);
+                        final long baseCopied = copiedSoFar[0];
+                        cap -= copyFileProgress(
+                                new File(ai.splitSourceDirs[i]),
+                                splitDest, cap,
+                                done -> progress(callbackId,
+                                        (int) ((baseCopied + done) * 100
+                                                / copyTotalF),
+                                        "Copying app…"));
+                        copiedSoFar[0] += splitDest.length();
                         splits.add(splitDest);
                         totalSize += splitDest.length();
                         String name = (ai.splitNames != null && i < ai.splitNames.length)
@@ -3686,6 +3868,7 @@ public class CloneBridge {
                     enrichMetadata(o, dest, CloneEngine.readMetadata(dest));
                 } catch (Throwable ignored) {}
                 addRenderedSourceIcon(o, info);
+                progress(callbackId, 100, "App ready.");
                 callback(callbackId, o);
             } catch (Throwable e) {
                 deleteRecursively(sessionDir);
@@ -3850,12 +4033,14 @@ public class CloneBridge {
                 String mergeError = null;
                 List<File> finalOutputs = new ArrayList<>();
                 Set<String> usedNames = new HashSet<>();
+                progress(callbackId, 5, "Building clone…");
                 if (wantMerge) {
                     try {
                         File finalOut = uniqueCloneOutput(dir, newPackage, null,
                                 usedNames, partInputs);
                         File tempOut = tempOutputFor(finalOut);
                         tempOutputs.add(tempOut);
+                        progress(callbackId, 20, "Merging parts…");
                         CloneOptions.Result result = CloneEngine.mergeCloneApks(
                                 partInputs, tempOut, m.packageName, newPackage,
                                 opts, key, cert);
@@ -3887,6 +4072,10 @@ public class CloneBridge {
                 if (!merged) {
                     try {
                         for (int i = 0; i < partInputs.size(); i++) {
+                            progress(callbackId,
+                                    5 + i * 90 / Math.max(1, partInputs.size()),
+                                    "Building part " + (i + 1) + "/"
+                                            + partInputs.size() + "…");
                             String splitName = partSplitNames.get(i);
                             File finalOut = uniqueCloneOutput(dir, newPackage,
                                     splitName, usedNames, partInputs);
@@ -3919,6 +4108,7 @@ public class CloneBridge {
                             + "before publishing; previous clone files "
                             + "were kept");
                 }
+                progress(callbackId, 97, "Finishing…");
                 publishOutputs(tempOutputs, finalOutputs);
                 for (File f : finalOutputs) paths.put(f.getAbsolutePath());
                 tempOutputs.clear();
@@ -4970,6 +5160,7 @@ public class CloneBridge {
                                         meta.versionName, -1));
                     } catch (Throwable ignored) {}
                 }
+                progress(callbackId, 95, "Opening installer…");
                 activity.startActivity(intent);
                 JSONObject o = new JSONObject();
                 o.put("ok", true);
@@ -5104,6 +5295,9 @@ public class CloneBridge {
                                     meta.versionName, sessionId));
                 } catch (Throwable ignored) {}
                 session = installer.openSession(sessionId);
+                final long installTotal = Math.max(1, total);
+                final long[] writtenSoFar = {0};
+                progress(callbackId, 2, "Preparing install…");
                 for (int i = 0; i < files.size(); i++) {
                     File apk = files.get(i);
                     // Unique session entry names: parts sharing a
@@ -5113,7 +5307,13 @@ public class CloneBridge {
                     try (OutputStream out = session.openWrite(
                                  entryName, 0, apk.length());
                          InputStream in = new FileInputStream(apk)) {
-                        copyStream(in, out, apk.length(), "clone APK part");
+                        final long baseWritten = writtenSoFar[0];
+                        copyStream(in, out, apk.length(), "clone APK part",
+                                done -> progress(callbackId,
+                                        (int) ((baseWritten + done) * 90
+                                                / installTotal),
+                                        "Preparing install…"));
+                        writtenSoFar[0] += apk.length();
                         session.fsync(out);
                     }
                 }
@@ -5146,6 +5346,9 @@ public class CloneBridge {
                     }
                     releaseBusy("install", callbackId);
                 };
+                InstallResultReceiver.registerProgress(sessionId,
+                        () -> progress(callbackId, 98,
+                                "Confirm install in the installer."));
                 InstallResultReceiver.register(sessionId, (ok, msg) -> {
                     if (!finished.compareAndSet(false, true)) {
                         // Timeout already settled the UI callback
@@ -5184,6 +5387,8 @@ public class CloneBridge {
                     throw new Exception("split install was superseded "
                             + "before commit");
                 }
+                progress(callbackId, 95,
+                        "Opening installer… Confirm install.");
                 session.commit(pending.getIntentSender());
                 committed = true;
                 try { session.close(); } catch (Throwable ignored) {}

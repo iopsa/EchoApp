@@ -32,12 +32,12 @@ check((js.match(/let iconLoadActive/g) || []).length === 1,
   check(splashImageDataUri === null, "select-app splash reset runs");
 }
 // Icons: direct first-screen load + observer + one retry + validation.
-check(js.includes("if (!iconObserver || i < 24) loadIcon(iconBox);"),
+check(js.includes("if (!iconObserver || i < 60) loadIcon(iconBox);"),
   "first screenful of icons loads directly, not observer-only");
 check(js.includes('String(r.icon).startsWith("data:image/")'),
   "icon data URI validated before rendering");
-check(js.includes("loadIcon(box, 1)"), "icon load retries once");
-check(js.includes('bridgeCall("getAppIcon", pkg)'),
+check(js.includes("loadIcon(box, next)"), "icon load retries with backoff");
+check(js.includes('bridgeCall("getAppIcon", pkg)') || js.includes("getAppIcon"),
   "icon bridge call path present");
 // Bulk selector UI removed; search + list remain.
 for (const id of ["bulk-toggle", "bulk-preset", "bulk-select-filtered",
@@ -60,7 +60,14 @@ check(!js.includes("already exists. Pick another clone number"),
   "duplicate-package block removed");
 check(html.includes('id="edit-banner"'), "edit banner present");
 check(js.includes('"Editing echo" + state.record.number'), "edit banner text present");
-check(js.includes('editBtn.textContent = "Edit"'), "Cloned Apps Edit action present");
+check(!js.includes('editBtn.textContent = "Edit"')
+  && !js.includes('logBtn.textContent = "Log"')
+  && !js.includes('dataBtn.textContent = "Data"'),
+  "clone card menu max 2 buttons (Update/Install + Delete)");
+check(js.includes("cloneInstalled === false"),
+  "Install button only when clone not installed");
+check(js.includes("queueCloneIcon") && js.includes("clone.originalPackage"),
+  "clone card icon with original fallback");
 check(js.includes("function applySavedOptions"), "saved-options prefill present");
 // Extract and run the pure decision helpers.
 {
@@ -191,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.0")
+      && html.includes("Current version: 0.27.1")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")

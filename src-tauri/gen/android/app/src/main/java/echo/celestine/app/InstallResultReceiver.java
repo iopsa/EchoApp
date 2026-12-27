@@ -33,6 +33,12 @@ public class InstallResultReceiver extends BroadcastReceiver {
     /** Sessions whose confirmation activity was already launched. */
     private static final Set<Integer> CONFIRM_LAUNCHED =
             ConcurrentHashMap.newKeySet();
+    private static final Map<Integer, Runnable> PROGRESS =
+            new ConcurrentHashMap<>();
+
+    static void registerProgress(int sessionId, Runnable r) {
+        if (sessionId >= 0 && r != null) PROGRESS.put(sessionId, r);
+    }
 
     /** Register the result listener for a session (bridge only). */
     static void register(int sessionId, BiConsumer<Boolean, String> listener) {
@@ -43,6 +49,7 @@ public class InstallResultReceiver extends BroadcastReceiver {
 
     /** Remove and return the listener for a session, or null. */
     static BiConsumer<Boolean, String> unregister(int sessionId) {
+        PROGRESS.remove(sessionId);
         PENDING_SINCE.remove(sessionId);
         CONFIRM_LAUNCHED.remove(sessionId);
         return PENDING.remove(sessionId);
@@ -114,12 +121,24 @@ public class InstallResultReceiver extends BroadcastReceiver {
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 try {
                     context.startActivity(confirm);
-                } catch (Throwable ignored) {
-                    // OEM installer activity missing/blocked: clear
-                    // the marker so a later valid confirmation can
-                    // still launch; otherwise the session times out
-                    // bridge-side with a clear error.
+                    Runnable pr = PROGRESS.get(sessionId);
+                    if (pr != null) {
+                        try { pr.run(); } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable launchError) {
+                    // Installer confirmation could not open: settle
+                    // NOW with a clear error instead of leaving the
+                    // overlay stuck until the 15-minute timeout.
                     CONFIRM_LAUNCHED.remove(sessionId);
+                    BiConsumer<Boolean, String> listener =
+                            unregister(sessionId);
+                    if (listener != null) {
+                        try {
+                            listener.accept(false,
+                                    "Installer could not open. "
+                                    + "Tap Install to try again.");
+                        } catch (Throwable ignored) {}
+                    }
                 }
                 return;
             }
