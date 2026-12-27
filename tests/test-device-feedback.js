@@ -34,7 +34,7 @@ check((js.match(/let iconLoadActive/g) || []).length === 1,
 // Icons: direct first-screen load + observer + one retry + validation.
 check(js.includes("if (!iconObserver || i < 60) loadIcon(iconBox);"),
   "first screenful of icons loads directly, not observer-only");
-check(js.includes('String(r.icon).startsWith("data:image/")'),
+check(js.includes("cacheIcon(cacheKey, r.icon)") && js.includes("validIconUri"),
   "icon data URI validated before rendering");
 check(js.includes("loadIcon(box, next)"), "icon load retries with backoff");
 check(js.includes('bridgeCall("getAppIcon", pkg)') || js.includes("getAppIcon"),
@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.5")
+      && html.includes("Current version: 0.27.6")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
@@ -261,5 +261,20 @@ check(kt.includes("setSupportZoom(false)")
       && bridge3.includes("decodeIconFromApkEntries")
       && bridge3.includes("EchoAppIcon"),
     "split-app icons: LauncherApps + package context + split assets + ZIP fallback, logged");
+}
+{
+  check(js.indexOf("ul.appendChild(fragment);") < js.indexOf("iconBoxes.forEach")
+      && js.includes("Append BEFORE loading")
+      && !js.includes("if (!box.isConnected) return; // list was re-rendered meanwhile"),
+    "cached icons applied after rows appended, not discarded detached");
+  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.6"')
+      && js.includes("echoapp-icon-cache-version")
+      && js.includes("function cacheIcon")
+      && js.includes("validIconUri"),
+    "icon cache versioned, failures/invalid URIs never cached");
+  check(html.includes('id="icon-diagnostics"')
+      && js.includes("iconDiagnostics")
+      && js.includes("Icon log: requested"),
+    "in-app icon diagnostics counts visible in Settings/Log");
 }
 console.log("DEVICE FEEDBACK TESTS PASSED (" + n + " checks)");

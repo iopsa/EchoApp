@@ -87,14 +87,14 @@ check(html.includes('id="update-check"')
     && html.includes('id="update-download"')
     && html.includes('id="update-notes"'),
   "Updates card has check/download/notes");
-check(html.includes("Current version: 0.27.5"),
-  "card shows current version 0.27.5");
+check(html.includes("Current version: 0.27.6"),
+  "card shows current version 0.27.6");
 check(html.includes("Internet is only used for updates from GitHub, when you tap Check."),
   "plain wording: internet only for update");
 check(js.includes('bridgeCall("checkForUpdate")')
     && js.includes('bridgeCallP("downloadUpdate"'),
   "bridge update calls wired with real progress");
-check(js.includes('currentVersion: "0.27.5"'), "JS version 0.27.5");
+check(js.includes('currentVersion: "0.27.6"'), "JS version 0.27.6");
 check(!js.includes("source: null"), "placeholder source removed");
 const bridge = fs.readFileSync(path.join(root,
   "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),

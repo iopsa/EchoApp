@@ -4026,11 +4026,11 @@ public class CloneBridge {
         }
         Runnable work = () -> {
             try {
-                String cacheKey = packageName;
+                String cacheKey = "v2-0.27.6|" + packageName;
                 try {
                     PackageInfo pi = activity.getPackageManager()
                             .getPackageInfo(packageName, 0);
-                    cacheKey = packageName + "@" + versionCodeOf(pi)
+                    cacheKey = "v2-0.27.6|" + packageName + "@" + versionCodeOf(pi)
                             + ":" + pi.lastUpdateTime;
                 } catch (Throwable ignored) {}
                 String cached;

@@ -532,11 +532,11 @@ function showCloneLog(c) {
     if (canSave) saveBtn.textContent = "Save as rule";
   }
   $("log-title").textContent = "Clone log — " + c.name + " #" + c.number;
-  $("log-body").textContent = ((c.lastFailure
+  $("log-body").textContent = (((c.lastFailure
       ? ["Last failure: " + c.lastFailure] : []).concat(c.log || []).length)
     ? (c.lastFailure ? ["Last failure: " + c.lastFailure] : [])
         .concat(c.log || []).join("\n")
-    : "No log for this clone.";
+    : "No log for this clone.") + "\n" + iconDiagText();
   $("log-modal").hidden = false;
   openModal("log-modal");
   $("log-close").focus();
@@ -1787,6 +1787,50 @@ try { renderClones(); } catch (e) { /* handlers below must still register */ }
 // --- Installed apps (stage 3) ---
 let installedApps = null;
 const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
+// 0.27.6 root cause: preload filled this cache, then renderApps called
+// loadIcon() while rows were still in a detached DocumentFragment.
+// Cache hits completed synchronously and loadIcon's isConnected guard
+// discarded the icon, leaving letters. Rows are now appended first.
+// Cache is versioned and failures/invalid URIs are never cached.
+const ICON_CACHE_VERSION = "v2-0.27.6";
+try {
+  if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
+    iconCacheJs.clear();
+    localStorage.setItem("echoapp-icon-cache-version", ICON_CACHE_VERSION);
+  }
+} catch (e) {}
+const iconDiagnostics = { requested:0, cacheHit:0, nativeOk:0, nativeFail:0, uiApplied:0, uiFail:0, lastFailures:[] };
+function iconDiagText() {
+  return "Icon log: requested " + iconDiagnostics.requested
+    + ", cache " + iconDiagnostics.cacheHit
+    + ", native ok " + iconDiagnostics.nativeOk
+    + ", native fail " + iconDiagnostics.nativeFail
+    + ", shown " + iconDiagnostics.uiApplied
+    + ", not shown " + iconDiagnostics.uiFail
+    + (iconDiagnostics.lastFailures.length ? ". Last: " + iconDiagnostics.lastFailures.slice(-3).join("; ") : ".");
+}
+function updateIconDiagnostics() {
+  const el = document.getElementById("icon-diagnostics");
+  if (el) el.textContent = iconDiagText();
+}
+function validIconUri(uri) {
+  return typeof uri === "string" && uri.startsWith("data:image/")
+    && uri.includes(";base64,") && uri.length > 100 && uri.length <= 2000000;
+}
+function cacheIcon(key, uri) {
+  if (!validIconUri(uri)) return false;
+  iconCacheJs.set(ICON_CACHE_VERSION + "|" + key, uri);
+  while (iconCacheJs.size > 2000) iconCacheJs.delete(iconCacheJs.keys().next().value);
+  return true;
+}
+function cachedIcon(key) {
+  const full = ICON_CACHE_VERSION + "|" + key;
+  const uri = iconCacheJs.get(full);
+  if (!uri) return null;
+  if (!validIconUri(uri)) { iconCacheJs.delete(full); return null; }
+  iconCacheJs.delete(full); iconCacheJs.set(full, uri);
+  return uri;
+}
 function invalidateIconCache(pkg) {
   if (!pkg) { iconCacheJs.clear(); return; }
   [...iconCacheJs.keys()].forEach(key => {
@@ -1956,20 +2000,20 @@ function preloadAppsAndIcons() {
       for (const a of installedApps) {
         const cacheKey = a.packageName + "|" + (a.versionCode || "")
           + "|" + (a.lastUpdateTime || "");
-        if (iconCacheJs.has(cacheKey)) continue;
+        if (cachedIcon(cacheKey)) { iconDiagnostics.cacheHit++; continue; }
         iconJobs.push((async () => {
           for (let attempt = 0; attempt < 3; attempt++) {
             try {
+              iconDiagnostics.requested++;
               const ir = await queueIconLoad(
                 () => bridgeCall("getAppIcon", a.packageName));
-              if (ir && ir.ok && ir.icon
-                  && String(ir.icon).startsWith("data:image/")) {
-                iconCacheJs.set(cacheKey, ir.icon);
-                while (iconCacheJs.size > 2000) {
-                  iconCacheJs.delete(iconCacheJs.keys().next().value);
-                }
+              if (ir && ir.ok && cacheIcon(cacheKey, ir.icon)) {
+                iconDiagnostics.nativeOk++; updateIconDiagnostics();
                 return;
               }
+              iconDiagnostics.nativeFail++;
+              iconDiagnostics.lastFailures.push(a.packageName + ": " + ((ir && ir.error) || "invalid icon data"));
+              updateIconDiagnostics();
             } catch (e) { /* retry below */ }
             if (attempt < 2) {
               await new Promise(res => setTimeout(res, 500 * (attempt + 1)));
@@ -2072,6 +2116,7 @@ function renderApps() {
       }, { rootMargin: "400px" })
     : null;
   const fragment = document.createDocumentFragment();
+  const iconBoxes = [];
   list.forEach((a, i) => {
     const li = document.createElement("li");
     li.style.animationDelay = Math.min(i * 30, 300) + "ms";
@@ -2113,14 +2158,15 @@ function renderApps() {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectApp(a); }
     });
     fragment.appendChild(li);
-    // Load the first screenful directly (observer alone proved
-    // unreliable in the device WebView: letter placeholders stayed);
-    // the observer handles the rest as the user scrolls, and without
-    // an observer every icon loads through the capped queue.
+    iconBoxes.push(iconBox);
+  });
+  // Append BEFORE loading: detached-fragment cache hits were
+  // discarded by the isConnected guard (0.27.6 root cause).
+  ul.appendChild(fragment);
+  iconBoxes.forEach((iconBox, i) => {
     if (!iconObserver || i < 60) loadIcon(iconBox);
     else iconObserver.observe(iconBox);
   });
-  ul.appendChild(fragment);
 }
 
 // Per-icon loading: shimmer placeholder only, never the overlay.
@@ -2129,22 +2175,24 @@ async function loadIcon(box, attempt) {
   const cacheKey = box.dataset.cacheKey || pkg;
   if (box.dataset.iconLoaded === "1") return;
   try {
-    let uri = iconCacheJs.get(cacheKey);
+    let uri = cachedIcon(cacheKey);
     if (uri) {
-      iconCacheJs.delete(cacheKey);
-      iconCacheJs.set(cacheKey, uri); // LRU touch
+      iconDiagnostics.cacheHit++;
     } else {
+      iconDiagnostics.requested++;
       const r = await queueIconLoad(() => bridgeCall("getAppIcon", pkg));
-      if (!r.ok || !r.icon || !String(r.icon).startsWith("data:image/")) {
+      if (!r || !r.ok || !cacheIcon(cacheKey, r.icon)) {
+        iconDiagnostics.nativeFail++;
+        iconDiagnostics.lastFailures.push(pkg + ": " + ((r && r.error) || "invalid icon data"));
+        updateIconDiagnostics();
         throw new Error((r && r.error) || "Icon unavailable.");
       }
+      iconDiagnostics.nativeOk++;
       uri = r.icon;
-      iconCacheJs.set(cacheKey, uri);
-      while (iconCacheJs.size > 2000) {
-        iconCacheJs.delete(iconCacheJs.keys().next().value);
-      }
     }
-    if (!box.isConnected) return; // list was re-rendered meanwhile
+    // Do not discard detached boxes: applying to the node is safe
+    // even if its row is inserted a tick later.
+    updateIconDiagnostics();
     const img = document.createElement("img");
     img.alt = "";
     img.src = uri;
@@ -2152,6 +2200,7 @@ async function loadIcon(box, attempt) {
     box.appendChild(img);
     box.dataset.iconLoaded = "1";
     box.classList.remove("loading");
+    iconDiagnostics.uiApplied++; updateIconDiagnostics();
   } catch (e) {
     // Retries with backoff: a transient bridge/queue failure must
     // not leave a permanent letter placeholder for a visible app.
@@ -2161,6 +2210,7 @@ async function loadIcon(box, attempt) {
         700 * next);
     } else {
       box.classList.remove("loading"); /* initial letter stays visible */
+      iconDiagnostics.uiFail++; updateIconDiagnostics();
     }
   }
 }
@@ -2258,7 +2308,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.5",
+  currentVersion: "0.27.6",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
