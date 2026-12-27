@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.source"
+    android:versionCode="7"
+    android:versionName="1.2.3"
+    android:isSplitRequired="true"
+    android:requiredSplitTypes="base__abi,base__density">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <permission android:name="com.example.source.permission.SECRET" android:protectionLevel="signature" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/AppTheme" android:allowBackup="true" android:largeHeap="false" android:usesCleartextTraffic="false" android:supportsRtl="false" android:fullBackupContent="@xml/backup_rules" android:networkSecurityConfig="@xml/network_security_config">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.example.source" android:host="com.example.source" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.example.source.SecondActivity" android:exported="false" />
+        <service android:name=".SyncService" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="com.example.source.fileprovider;com.example.source.documents"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+        <meta-data android:name="com.example.source.provider_authority"
+            android:value="content://com.example.source.fileprovider/root" />
+        <meta-data android:name="banner_drawable" android:resource="@drawable/banner" />
+        <meta-data android:name="com.example.source.main_class"
+            android:value="com.example.source.MainActivity" />
+    </application>
+</manifest>

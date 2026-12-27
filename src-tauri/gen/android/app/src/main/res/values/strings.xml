@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">"EchoApp"</string>
+    <string name="main_activity_title">"EchoApp"</string>
+</resources>

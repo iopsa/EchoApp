@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Only managed clone APKs and a checksum-verified self-update
+       APK are ever shared (single-APK install via FileProvider).
+       The broad cache-path (whole cache dir) stays removed:
+       bundle/data/key temp files in cache must never be grantable
+       to another app. -->
+  <files-path name="clones" path="clones/" />
+  <files-path name="updates" path="updates/" />
+</paths>

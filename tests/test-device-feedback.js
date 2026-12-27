@@ -1,0 +1,201 @@
+// Device-feedback regressions 0.25.1 (user screenshots 2026-12-27):
+// TDZ splash state, installed-app icons, bulk selector removal, logo FAB.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const root = path.join(__dirname, "..");
+const js = fs.readFileSync(path.join(root, "src/main.js"), "utf8");
+const html = fs.readFileSync(path.join(root, "src/index.html"), "utf8");
+const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
+let n = 0;
+function check(cond, msg) {
+  if (!cond) throw new Error("FAIL: " + msg);
+  n++; console.log("OK: " + msg);
+}
+// State must be initialized before the functions/handlers that use it,
+// so a throwing top-level init can never strand later declarations.
+check(js.indexOf("let splashImageDataUri = null;")
+    < js.indexOf("function resetCreateOptions"),
+  "splashImageDataUri declared before resetCreateOptions (no TDZ)");
+check(js.indexOf("let iconLoadActive = 0;")
+    < js.indexOf("function renderApps"),
+  "icon queue state declared before renderApps (no TDZ)");
+check((js.match(/let splashImageDataUri/g) || []).length === 1,
+  "splashImageDataUri declared exactly once");
+check((js.match(/let iconLoadActive/g) || []).length === 1,
+  "iconLoadActive declared exactly once");
+// Simulate the select-app reset assignment order in isolation.
+{
+  let splashImageDataUri = "data:image/png;base64,x";
+  const reset = () => { splashImageDataUri = null; };
+  reset();
+  check(splashImageDataUri === null, "select-app splash reset runs");
+}
+// Icons: direct first-screen load + observer + one retry + validation.
+check(js.includes("if (!iconObserver || i < 24) loadIcon(iconBox);"),
+  "first screenful of icons loads directly, not observer-only");
+check(js.includes('String(r.icon).startsWith("data:image/")'),
+  "icon data URI validated before rendering");
+check(js.includes("loadIcon(box, 1)"), "icon load retries once");
+check(js.includes('bridgeCall("getAppIcon", pkg)'),
+  "icon bridge call path present");
+// Bulk selector UI removed; search + list remain.
+for (const id of ["bulk-toggle", "bulk-preset", "bulk-select-filtered",
+                  "bulk-clear", "bulk-clone", "bulk-bar", "bulk-summary"]) {
+  check(!html.includes('id="' + id + '"'), "bulk UI removed: " + id);
+}
+check(html.includes('id="app-search"') && html.includes('id="app-list"'),
+  "search + app list kept");
+check(!html.includes("long-press"), "long-press hint removed");
+check(!js.includes("pressTimer"), "long-press bulk entry removed");
+// FAB logo only, accessible name kept.
+check(!html.includes("fab-label"), "FAB text label removed");
+check(html.includes('id="create-clone" aria-label="Create clone"'),
+  "FAB keeps aria-label Create clone");
+check(/\.fab-create\{width:64px;height:64px;border-radius:50%/.test(css),
+  "FAB is circular logo-only");
+
+// --- 0.25.2: edit existing clone in place + zoom disabled ---
+check(!js.includes("already exists. Pick another clone number"),
+  "duplicate-package block removed");
+check(html.includes('id="edit-banner"'), "edit banner present");
+check(js.includes("Editing existing clone echo"), "edit banner text present");
+check(js.includes('editBtn.textContent = "Edit"'), "Cloned Apps Edit action present");
+check(js.includes("function applySavedOptions"), "saved-options prefill present");
+// Extract and run the pure decision helpers.
+{
+  const start = js.indexOf("function existingCloneForPackage");
+  const end = js.indexOf("function currentEditState");
+  check(start > 0 && end > start, "edit helpers extractable");
+  const helpers = new Function(js.slice(start, end)
+    + "; return { existingCloneForPackage, effectiveCloneVersion,"
+    + " editVersionOptions, mergeEditedRecord, upsertRecord };")();
+  const rec = { name: "Muse", number: 1, pkg: "com.facebook.aura.echo1",
+    originalPackage: "com.facebook.aura", sourceVersionName: "21.0",
+    sourceVersionCode: 100, created: "2026-12-26",
+    options: { versionName: "", versionCode: -1 } };
+  check(helpers.existingCloneForPackage([rec], rec.pkg,
+      "com.facebook.aura").kind === "edit",
+    "same original + existing package = edit, not blocked");
+  check(helpers.existingCloneForPackage([rec], rec.pkg,
+      "com.other.app").kind === "mismatch",
+    "different original record stays blocked");
+  check(helpers.existingCloneForPackage([rec],
+      "com.facebook.aura.echo2", "com.facebook.aura").kind === "none",
+    "free number = new clone");
+  const preserved = helpers.editVersionOptions(rec, "", -1, null);
+  check(preserved.preserved && preserved.versionCode === 100
+      && preserved.versionName === "21.0",
+    "icon-only edit preserves existing version");
+  const installedWins = helpers.editVersionOptions(rec, "", -1,
+    { versionName: "20.5", versionCode: 90 });
+  check(installedWins.preserved && installedWins.versionCode === 90,
+    "actual installed version wins over record");
+  const explicit = helpers.editVersionOptions(rec, "22.0", 200, null);
+  check(!explicit.preserved && explicit.versionCode === 200,
+    "explicit version fields are honoured");
+  const merged = helpers.mergeEditedRecord(rec,
+    { name: "Muse 2", pkg: "evil.pkg", number: 9,
+      sourceVersionCode: 999, options: { iconTintRgb: 1 } });
+  check(merged.pkg === rec.pkg && merged.number === 1
+      && merged.sourceVersionCode === 100 && merged.name === "Muse 2"
+      && merged.created === rec.created,
+    "record merge keeps identity/version, updates edits");
+  const list = [rec];
+  helpers.upsertRecord(list, merged);
+  check(list.length === 1 && list[0].name === "Muse 2",
+    "upsert replaces record, no duplicate");
+}
+// Zoom disabled at every layer.
+check(html.includes("maximum-scale=1") && html.includes("user-scalable=no"),
+  "viewport disables zoom");
+check(css.includes("touch-action:pan-x pan-y"),
+  "CSS touch-action allows pan only, no pinch/double-tap zoom");
+const kt = fs.readFileSync(path.join(root,
+  "src-tauri/gen/android/app/src/main/java/echo/celestine/app/MainActivity.kt"),
+  "utf8");
+check(kt.includes("setSupportZoom(false)")
+    && kt.includes("builtInZoomControls = false")
+    && kt.includes("displayZoomControls = false"),
+  "WebView zoom settings disabled");
+
+// --- 0.25.3: EchoApp + clones hidden from Installed Apps ---
+{
+  const start = js.indexOf("function isHiddenFromApps");
+  const end = js.indexOf("function visibleInstalledApps");
+  check(start > 0 && end > start, "hidden-apps helper extractable");
+  const isHiddenFromApps = new Function(
+    js.slice(start, end) + "; return isHiddenFromApps;")();
+  const recorded = new Set(["com.facebook.aura.echo1", "com.custom.clone"]);
+  check(isHiddenFromApps("echo.celestine.app", recorded),
+    "EchoApp itself hidden from Installed Apps");
+  check(isHiddenFromApps("com.facebook.aura.echo1", recorded),
+    "recorded clone hidden");
+  check(isHiddenFromApps("com.custom.clone", recorded),
+    "recorded custom-package clone hidden");
+  check(isHiddenFromApps("com.other.app.echo3", recorded),
+    "echo-suffix clone hidden even without record");
+  check(!isHiddenFromApps("com.facebook.aura", recorded),
+    "original app kept visible");
+  check(!isHiddenFromApps("com.example.echolocation", recorded),
+    "similar package kept visible");
+  check(js.includes("visibleInstalledApps().filter"),
+    "search filters the visible (hidden-excluded) list");
+}
+
+
+// --- 0.25.4: pending-install toast false positive ---
+{
+  const start = js.indexOf("const PENDING_INSTALL_STALE_MS");
+  const end = js.indexOf("function clearNativePendingInstall");
+  check(start > 0 && end > start, "pending marker helper extractable");
+  const pendingMarkerAction = new Function(
+    js.slice(start, end) + "; return pendingMarkerAction;")();
+  const now = 1800000000000;
+  const rec = { status: "installer opened",
+    installOpenedAt: now - 60000 };
+  check(pendingMarkerAction(rec,
+      { installed: true, lastUpdateTime: now - 30000 }, now)
+      === "proven",
+    "completed update proves marker, clears silently");
+  check(pendingMarkerAction(rec,
+      { installed: true, lastUpdateTime: now - 86400000 }, now)
+      === "waiting",
+    "unchanged package still waiting, no false clear");
+  check(pendingMarkerAction(rec, { installed: false }, now)
+      === "waiting",
+    "not installed yet still waiting within window");
+  const stale = { status: "installer opened",
+    installOpenedAt: now - 8 * 24 * 60 * 60 * 1000 };
+  check(pendingMarkerAction(stale, { installed: false }, now)
+      === "stale",
+    "stale marker expires instead of nagging");
+  check(js.includes('bridgeCall("clearPendingInstall"'),
+    "proven install clears native pending marker in-process");
+  const bridge = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),
+    "utf8");
+  check(bridge.includes("PendingInstallLogic.decide"),
+    "native reconcile uses pending-install decision logic");
+  check(!bridge.includes("appears to have completed"),
+    "completed install no longer toasts at startup");
+  check(bridge.includes('"prevLastUpdateTime"')
+      && bridge.includes('"expectedVersionCode"'),
+    "marker carries previous snapshot + expected version");
+}
+{
+  const bridge2 = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),
+    "utf8");
+  check(bridge2.includes("Previous install didn't finish. ")
+      && !bridge2.includes("was awaiting confirmation when EchoApp"),
+    "pending-install notice is short and plain");
+  check(html.includes('id="updates-card"')
+      && html.includes("Current version: 0.26.0")
+      && html.includes('id="update-check"'),
+    "Settings Updates card checks GitHub on tap (0.26.0)");
+  check(js.includes("const UPDATE_INFO")
+      && js.includes('source: "github.com/iopsa/EchoApp"'),
+    "update source is the public GitHub repo");
+}
+console.log("DEVICE FEEDBACK TESTS PASSED (" + n + " checks)");

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Source App</string>
+    <string name="authority">com.example.source.fileprovider</string>
+    <string name="welcome">Welcome to Source</string>
+    <string name="provider_uri">content://com.example.source.fileprovider/root</string>
+    <string name="slash_ref">com/example/source/fileprovider</string>
+    <string name="class_ref">com.example.source.MainActivity</string>
+</resources>

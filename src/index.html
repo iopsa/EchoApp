@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>EchoApp</title>
+<link rel="stylesheet" href="styles.css" />
+<script>
+  // Apply the saved theme before first paint (no light flash in dark mode).
+  try {
+    var themeChoice = localStorage.getItem("echoapp-theme")
+      || (localStorage.getItem("localclone-dark-mode") === "1" ? "dark"
+        : localStorage.getItem("localclone-dark-mode") === "0" ? "light" : "system");
+    if (themeChoice === "dark" || (themeChoice === "system"
+        && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
+      document.documentElement.classList.add("dark");
+      document.documentElement.style.background = "#14161a";
+    }
+    if (localStorage.getItem("localclone-prototype-notes") === "0") {
+      document.documentElement.classList.add("hide-notes");
+    }
+  } catch (e) { /* storage unavailable: defaults apply */ }
+</script>
+</head>
+<body>
+<header class="appbar">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true"><img src="data:image/png;base64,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" alt="" /></div>
+    <div>
+      <h1>EchoApp</h1>
+      <p class="subtitle">Clone apps on this device — no account</p>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- HOME -->
+  <section id="screen-home" class="screen active">
+    <div class="notice notice-warn" id="first-run-note" style="display:none">
+      <strong>Welcome to EchoApp — 3 quick steps</strong>
+      <p>1) Pick an installed app or an APK / .apks / .xapk / .apkm file.<br />
+      2) Name the clone and choose options (Safe preset keeps everything).<br />
+      3) Create it and confirm in the system installer. Android may first ask you to allow EchoApp to install unknown apps — that permission is only for installing your clones.</p>
+      <p><strong>Please note:</strong> banking, payment and identity apps usually refuse to run as clones (server/signature checks). Do not clone banking apps. Cloning stays on this device: no account, no server. Internet is only used for the update check in Settings, when you tap it.</p>
+      <p>Your clone records and signing key stay on this device. Back them up in Settings if you may change phones.</p>
+      <button class="secondary" id="first-run-dismiss">Got it</button>
+    </div>
+
+
+    <h2 class="section-title" tabindex="-1">Clone Apps</h2>
+    <div class="grid">
+      <button class="tile" data-go="apps">
+        <span class="tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></span>
+        <span class="tile-label">Apps</span><span class="tile-sub" id="home-count-apps">Installed apps</span>
+      </button>
+      <button class="tile" data-go="create">
+        <span class="tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 18v-6M9.5 14.5 12 12l2.5 2.5"/></svg></span>
+        <span class="tile-label">APKs</span><span class="tile-sub">APK / .apks / .xapk / .apkm</span>
+      </button>
+      <button class="tile" data-go="clones">
+        <span class="tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2"/></svg></span>
+        <span class="tile-label">Cloned Apps</span><span class="tile-sub" id="home-count-clones">Your clones</span>
+      </button>
+      <button class="tile" data-go="settings">
+        <span class="tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.23.6.86 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg></span>
+        <span class="tile-label">App Settings</span><span class="tile-sub" id="home-count-updates">Preferences</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- INSTALLED APPS -->
+  <section id="screen-apps" class="screen">
+    <div class="screen-head">
+      <h2 tabindex="-1">Installed Apps</h2>
+      <p>All non-system apps on this device, except EchoApp and its clones. Tap one to use it as a clone source. The list is read locally only.</p>
+    </div>
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="app-search" type="text" placeholder="Search name or package…" autocomplete="off" aria-label="Search installed apps" />
+    </div>
+    <div id="result-summary-apps" class="card" hidden role="status" aria-live="polite"></div>
+    <p class="hint status-line" id="apps-status" role="status" aria-live="polite">Loading app list…</p>
+    <div id="apps-empty" class="empty-state" hidden><strong>No apps match</strong><p>Try a different search.</p><button class="primary" id="apps-clear-search">Clear search</button></div>
+    <ul id="app-list" class="app-list"></ul>
+    <button class="secondary" id="apps-reload">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+      Reload list
+    </button>
+  </section>
+
+  <!-- CREATE CLONE -->
+  <section id="screen-create" class="screen">
+    <div class="screen-head">
+      <h2 tabindex="-1">Create Clone</h2>
+      <p>Choose a source, name the clone, and build it locally.</p>
+    </div>
+    <div class="card">
+      <label class="field"><span>Source APK</span>
+        <input id="apk-name" type="text" placeholder="Not selected yet" disabled />
+      </label>
+      <button class="secondary" id="pick-apk">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
+        Pick APK / .apks / .xapk / .apkm file…
+      </button>
+      <p class="hint status-line" id="apk-meta" role="status" aria-live="polite"></p>
+    </div>
+    <div class="notice rule-banner" id="rule-banner" hidden role="status" aria-live="polite"></div>
+    <div class="notice rule-banner" id="edit-banner" hidden role="status" aria-live="polite"></div>
+    <div class="card">
+      <label class="field"><span>Clone name</span>
+        <input id="clone-name" maxlength="100" type="text" placeholder="e.g. Muse" autocomplete="off" />
+      </label>
+      <div class="field-row">
+        <div class="field small"><span class="field-label">Clone number</span>
+          <div class="stepper">
+            <button type="button" id="num-down" aria-label="Decrease clone number">−</button>
+            <input id="clone-number-value" type="number" min="1" max="999" value="1" aria-label="Clone number" />
+            <button type="button" id="num-up" aria-label="Increase clone number">+</button>
+          </div>
+          <p class="hint" id="num-hint">Next free number is picked automatically.</p>
+        </div>
+        <label class="field grow"><span>Original package</span>
+          <input id="pkg-origin" type="text" placeholder="com.example.app" readonly />
+        </label>
+      </div>
+      <label class="field"><span>New package name</span>
+        <input id="pkg-preview" type="text" class="mono accent-text" autocomplete="off" spellcheck="false" />
+      </label>
+      <button type="button" class="ghost small" id="pkg-reset-auto" hidden>Reset package to automatic</button>
+      <p class="hint status-line" id="create-error" role="alert"></p>
+    </div>
+
+    <h2 class="section-title">Clone Options</h2>
+    <p class="hint status-line" id="options-source-note">Pick a source first — options reset for each new source.</p>
+    <p class="hint status-line" id="options-changes-summary" role="status" aria-live="polite"></p>
+    <div class="card">
+      <strong>Compatibility preset</strong>
+      <p class="hint">Start from a preset, then adjust anything below. Manual changes switch the preset to Custom.</p>
+      <div class="preset-row" role="group" aria-label="Compatibility preset">
+        <button type="button" class="preset-btn" data-preset="safe" aria-pressed="false">Safe<small>Keep everything</small></button>
+        <button type="button" class="preset-btn selected" data-preset="balanced" aria-pressed="true">Balanced<small>Recommended</small></button>
+        <button type="button" class="preset-btn" data-preset="privacy" aria-pressed="false">Privacy<small>Less tracking</small></button>
+        <button type="button" class="preset-btn" data-preset="minimal" aria-pressed="false">Minimal<small>Smaller clone</small></button>
+      </div>
+      <p class="hint" id="preset-note">Balanced: this device's native libraries only, everything else kept.</p>
+    </div>
+    <h3 class="option-group">Icon</h3>
+    <div class="card">
+      <div class="icon-row">
+        <canvas id="icon-preview" width="96" height="96" role="img" aria-label="Clone icon preview"></canvas>
+        <div class="icon-actions">
+          <strong>Launcher icon</strong>
+          <p class="hint" id="icon-note">Pick a source app to preview its icon.</p>
+          <button class="secondary" id="pick-icon">Replace icon image…</button>
+          <button class="ghost small" id="reset-icon" hidden>Use original icon</button>
+        </div>
+      </div>
+      <p class="hint status-line vector-warning" id="icon-vector-warning" hidden></p>
+      <label class="row"><span><strong>Number badge</strong><small>Draw the clone number on the icon</small></span><input id="icon-badge" type="checkbox" class="switch" /></label>
+      <label class="row"><span><strong>Grayscale</strong><small>Black-and-white icon</small></span><input id="icon-gray" type="checkbox" class="switch" /></label>
+      <label class="row"><span><strong>Flip horizontally</strong><small>Mirror the icon</small></span><input id="icon-flip" type="checkbox" class="switch" /></label>
+      <label class="field"><span>Rotate icon: <strong id="icon-rotate-value">0°</strong></span>
+        <input id="icon-rotate" type="range" min="0" max="360" step="1" value="0" />
+      </label>
+      <div class="field tint-field">
+        <span class="field-label">Tint color <strong id="tint-value">None</strong></span>
+        <div class="tint-swatches" role="group" aria-label="Tint color presets">
+          <button type="button" class="tint-swatch" data-color="#e02020" style="--sw:#e02020" aria-label="Tint red"></button>
+          <button type="button" class="tint-swatch" data-color="#f97316" style="--sw:#f97316" aria-label="Tint orange"></button>
+          <button type="button" class="tint-swatch" data-color="#eab308" style="--sw:#eab308" aria-label="Tint yellow"></button>
+          <button type="button" class="tint-swatch" data-color="#22c55e" style="--sw:#22c55e" aria-label="Tint green"></button>
+          <button type="button" class="tint-swatch" data-color="#14b8a6" style="--sw:#14b8a6" aria-label="Tint teal"></button>
+          <button type="button" class="tint-swatch" data-color="#2563eb" style="--sw:#2563eb" aria-label="Tint blue"></button>
+          <button type="button" class="tint-swatch" data-color="#9333ea" style="--sw:#9333ea" aria-label="Tint purple"></button>
+          <button type="button" class="tint-swatch" data-color="#ec4899" style="--sw:#ec4899" aria-label="Tint pink"></button>
+          <label class="tint-custom" title="Custom tint color">
+            <input id="icon-tint" type="color" value="#e02020" aria-label="Custom tint color" />
+            <span>Custom</span>
+          </label>
+          <button type="button" class="tint-clear" id="tint-clear">No tint</button>
+        </div>
+        <p class="hint">Tap a color to apply it to the icon preview right away.</p>
+      </div>
+    </div>
+    <h3 class="option-group">Identity &amp; manifest</h3>
+    <div class="card">
+      <div class="field-row">
+        <label class="field grow"><span>Version name override</span>
+          <input id="opt-version-name" type="text" placeholder="Keep original" autocomplete="off" />
+        </label>
+        <label class="field small"><span>Version code</span>
+          <input id="opt-version-code" type="number" min="1" placeholder="Keep" />
+        </label>
+      </div>
+      <div class="field-row">
+        <label class="field grow"><span>Orientation lock</span>
+          <select id="opt-orientation">
+            <option value="-2">Keep original</option>
+            <option value="1">Portrait</option>
+            <option value="0">Landscape</option>
+            <option value="-1">Unspecified</option>
+          </select>
+        </label>
+        <label class="field grow"><span>Debuggable</span>
+          <select id="opt-debuggable">
+            <option value="">Keep original</option>
+            <option value="true">On</option>
+            <option value="false">Off</option>
+          </select>
+        </label>
+      </div>
+      <label class="row"><span><strong>Hide from launcher</strong><small>Clone gets no launcher icon</small></span><input id="opt-hide-launcher" type="checkbox" class="switch" /></label>
+    </div>
+    <h3 class="option-group">Compatibility</h3>
+    <div class="card">
+      <strong>Native libraries</strong>
+      <p class="hint">Controls which of the app's own native (.so) libraries ship in the clone. Nothing is injected into the clone at runtime.</p>
+      <label class="row radio-row"><span><strong>This device only</strong><small>Keeps only this device's CPU type libraries. Smaller clone, recommended.</small></span><input type="radio" name="native-hooks" value="essential" checked /></label>
+      <label class="row radio-row"><span><strong>All CPU types</strong><small>Keeps native libraries for every CPU type. Larger clone, most compatible.</small></span><input type="radio" name="native-hooks" value="full" /></label>
+      <label class="row radio-row"><span><strong>Remove all</strong><small>Remove all native libraries from the clone. The clone may not run.</small></span><input type="radio" name="native-hooks" value="disable" /></label>
+      <label class="row"><span><strong>Merge splits into one APK</strong><small>Split apps only. One file instead of base + splits installed together. Some apps expect split loading and may not run merged — leave off unless you need a single file.</small></span><input id="opt-merge-splits" type="checkbox" class="switch" /></label>
+      <label class="field"><span>Force language (string resources)</span>
+        <select id="opt-force-locale"><option value="">Keep device language</option></select>
+      </label>
+      <p class="hint" id="locale-note">Pick a source app to list its languages. Forcing repoints string resources to that language; apps with their own language picker may ignore it.</p>
+      <strong class="drawable-head">Splash screen</strong>
+      <p class="hint" id="splash-note">Patch the splash / window-background drawable or color when the app has one. No activity is injected, so apps without a patchable splash stay unchanged.</p>
+      <label class="row"><span><strong>Splash color</strong><small>Set splash background color</small></span><input id="opt-splash-color-enabled" type="checkbox" class="switch" /></label>
+      <label class="field"><span>Splash color value</span>
+        <input id="opt-splash-color" type="color" value="#111827" />
+      </label>
+      <button class="secondary" id="pick-splash">Replace splash image…</button>
+      <button class="ghost small" id="reset-splash" hidden>Use original splash image</button>
+    </div>
+    <h3 class="option-group">Size, SDK &amp; advanced</h3>
+    <div class="card">
+      <label class="row"><span><strong>Slim clone</strong><small>Drop other CPU types' libraries, lower-density images when a sharper one exists, and junk files. Smaller clone.</small></span><input id="opt-slim-clone" type="checkbox" class="switch" /></label>
+      <label class="row"><span><strong>Shortcut alias</strong><small>Add an extra launcher shortcut entry (activity-alias) for the clone.</small></span><input id="opt-shortcut-alias" type="checkbox" class="switch" /></label>
+      <div class="field-row">
+        <label class="field grow"><span>Minimum SDK override</span>
+          <input id="opt-min-sdk" type="number" min="1" max="100" placeholder="Keep original" />
+        </label>
+        <label class="field grow"><span>Target SDK override</span>
+          <input id="opt-target-sdk" type="number" min="1" max="100" placeholder="Keep original" />
+        </label>
+      </div>
+      <p class="hint">SDK overrides change manifest values only; they do not make an app compatible with another Android version. Leave blank unless you know why.</p>
+      <label class="field"><span>Theme style</span>
+        <select id="opt-theme-style">
+          <option value="">Keep original</option>
+          <option value="material-light">Material light</option>
+          <option value="material-dark">Material dark</option>
+          <option value="device-light">Device default light</option>
+          <option value="device-dark">Device default dark</option>
+        </select>
+      </label>
+      <strong class="drawable-head">Hex search &amp; replace (advanced)</strong>
+      <p class="hint">Replace bytes inside APK entries matching the entry name or pattern (* and ? wildcards, otherwise substring match). Signing files are never touched. Find and replace must be hex of exactly the same length. Wrong bytes can break the clone — the original app is never changed.</p>
+      <label class="field"><span>APK entry</span>
+        <input id="opt-hex-entry" type="text" placeholder="e.g. classes.dex or lib/*/libx.so" autocomplete="off" spellcheck="false" />
+      </label>
+      <div class="field-row">
+        <label class="field grow"><span>Find (hex)</span>
+          <input id="opt-hex-find" type="text" placeholder="e.g. 00ff10" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="field grow"><span>Replace (hex)</span>
+          <input id="opt-hex-replace" type="text" placeholder="Same length" autocomplete="off" spellcheck="false" />
+        </label>
+      </div>
+      <p class="hint status-line" id="hex-note" role="status" aria-live="polite"></p>
+    </div>
+    <h3 class="option-group">Permissions</h3>
+    <div class="card">
+      <strong>Remove permissions</strong>
+      <p class="hint">Checked permissions are removed from the clone. Removing a permission the app expects can make it crash.</p>
+      <label class="field"><span>Search permissions</span><input id="perm-search" type="text" placeholder="Permission name…" autocomplete="off" /></label>
+      <div id="perm-list" class="perm-list"><p class="hint">Pick a source app to list its permissions.</p></div>
+    </div>
+    <h3 class="option-group">Manifest toggles</h3>
+    <div class="card">
+      <strong>Manifest toggles</strong>
+      <p class="hint">Keep leaves the original value. Changing these can affect how the clone behaves.</p>
+      <div class="field-row">
+      <label class="field"><span>Allow backup</span>
+        <select id="opt-allow-backup"><option value="">Keep</option><option value="true">On</option><option value="false">Off</option></select>
+      </label>
+      <label class="field"><span>Large heap</span>
+        <select id="opt-large-heap"><option value="">Keep</option><option value="true">On</option><option value="false">Off</option></select>
+      </label>
+      </div>
+      <div class="field-row">
+      <label class="field"><span>Cleartext traffic</span>
+        <select id="opt-cleartext"><option value="">Keep</option><option value="true">On</option><option value="false">Off</option></select>
+      </label>
+      <label class="field"><span>Resizeable activity</span>
+        <select id="opt-resizeable"><option value="">Keep</option><option value="true">On</option><option value="false">Off</option></select>
+      </label>
+      </div>
+      <div class="field-row">
+      <label class="field"><span>Hardware accelerated</span>
+        <select id="opt-hw-accel"><option value="">Keep</option><option value="true">On</option><option value="false">Off</option></select>
+      </label>
+      <label class="field"><span>Supports RTL</span>
+        <select id="opt-rtl"><option value="">Keep</option><option value="true">On</option><option value="false">Off</option></select>
+      </label>
+      </div>
+      <div class="field-row">
+      <label class="field"><span>Extract native libs</span>
+        <select id="opt-extract-libs"><option value="">Keep</option><option value="true">On</option><option value="false">Off</option></select>
+      </label>
+      <label class="field"><span>Exclude from recents</span>
+        <select id="opt-exclude-recents"><option value="">Keep</option><option value="true">On</option><option value="false">Off</option></select>
+      </label>
+      </div>
+    </div>
+    <h3 class="option-group">Components</h3>
+    <div class="card">
+      <strong>Disable components</strong>
+      <p class="hint">Checked components get android:enabled=false in the clone. Disabling core components can break the clone — be careful with the launcher activity.</p>
+      <label class="field"><span>Search components</span>
+        <input id="comp-search" type="text" placeholder="Name or type…" autocomplete="off" />
+      </label>
+      <button class="secondary" id="comp-boot">Disable boot receivers</button>
+      <div id="comp-list" class="perm-list"><p class="hint">Pick a source app to list its components.</p></div>
+    </div>
+    <h3 class="option-group">Intent filters</h3>
+    <div class="card">
+      <strong>Deep links &amp; intent filters</strong>
+      <p class="hint">Checked filters are removed from the clone, so it stops competing with the original for links. Removing the launcher filter hides the clone icon. Scheme/host overrides apply to deep-link filters that stay.</p>
+      <label class="row"><span><strong>Remove all deep-link filters</strong><small>VIEW/BROWSABLE filters with data; launcher stays</small></span><input id="opt-remove-deeplinks" type="checkbox" class="switch" /></label>
+      <div class="field-row">
+        <label class="field grow"><span>Deep-link scheme override</span>
+          <input id="opt-intent-scheme" type="text" placeholder="Keep original" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="field grow"><span>Deep-link host override</span>
+          <input id="opt-intent-host" type="text" placeholder="Keep original" autocomplete="off" spellcheck="false" />
+        </label>
+      </div>
+      <div id="filter-list" class="perm-list"><p class="hint">Pick a source app to list its intent filters.</p></div>
+    </div>
+    <h3 class="option-group">Resources</h3>
+    <div class="card">
+      <strong>Colors &amp; strings</strong>
+      <p class="hint" id="resource-note">Pick a source app to edit its color and string resources. Only simple resources can be changed; anything else is skipped with a warning in the clone log.</p>
+      <label class="field"><span>Search colors</span><input id="color-search" type="text" placeholder="Color name…" autocomplete="off" /></label>
+      <div id="color-list" class="resource-list"></div>
+      <label class="field"><span>Search strings</span>
+        <input id="string-search" type="text" placeholder="Name or text…" autocomplete="off" />
+      </label>
+      <div id="string-list" class="resource-list"></div>
+      <strong class="drawable-head">Drawable images</strong>
+      <p class="hint" id="drawable-note">Replace drawable PNG/WebP images (banners, splash art, backgrounds) with a picked image, resized to each entry. Launcher icons are handled in the Icon section.</p>
+      <label class="field"><span>Search drawables</span>
+        <input id="drawable-search" type="text" placeholder="Entry name…" autocomplete="off" />
+      </label>
+      <div id="drawable-list" class="resource-list"></div>
+    </div>
+    <p class="hint center" id="fab-source-note">Pick a source app or APK first — Create clone enables after that.</p>
+    <button class="fab-create" id="create-clone" aria-label="Create clone" title="Create clone">
+      <img src="data:image/png;base64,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" alt="" />
+    </button>
+    <p class="hint status-line" id="create-status" role="status" aria-live="polite"></p>
+    <p class="hint center">Clones are signed with a local key on this device.<br />Apps that verify their signature may refuse to run as clones.</p>
+  </section>
+
+  <!-- CLONE LIST -->
+  <section id="screen-clones" class="screen">
+    <div class="screen-head">
+      <h2 tabindex="-1">Cloned Apps</h2>
+      <p>Clones created on this device.</p>
+    </div>
+    <div id="update-bar" class="update-bar" hidden>
+      <span id="update-bar-text"></span>
+      <button class="primary" id="update-all">Update all</button>
+    </div>
+    <div class="search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input id="clone-search" type="text" placeholder="Search clones…" autocomplete="off" aria-label="Search clones" /></div>
+    <div id="result-summary" class="card" hidden role="status" aria-live="polite"></div>
+    <ul id="clone-list" class="clone-list"></ul>
+    <div id="clone-empty" class="empty-state">
+      <div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2"/></svg></div>
+      <strong>No clones yet</strong>
+      <p>Create your first clone from an installed app or an APK file.</p>
+      <button class="primary" data-go="apps">Browse installed apps</button>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="screen-settings" class="screen">
+    <div class="screen-head">
+      <h2 tabindex="-1">App Settings</h2>
+      <p>Preferences are stored on this device only.</p>
+    </div>
+    <div class="card flush">
+      <label class="field"><span>Theme</span><select id="opt-theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      <label class="row"><span><strong>Show hints</strong><small>Hint text under options</small></span><input id="opt-notice" type="checkbox" class="switch" checked /></label>
+    </div>
+    <div class="card">
+      <strong>Install permission &amp; storage</strong>
+      <p class="hint status-line" id="install-permission-status" role="status" aria-live="polite">Checking install permission…</p>
+      <button class="secondary" id="install-permission-open">Open install permission settings</button>
+      <button class="secondary" id="install-permission-check">Check again</button>
+      <p class="hint status-line" id="storage-status" role="status" aria-live="polite">Storage: checking…</p>
+      <button class="secondary" id="storage-refresh">Refresh storage</button>
+      <button class="secondary" id="storage-cleanup">Clean orphan temp files…</button>
+      <button class="secondary" id="orphan-scan">Scan for clone APKs without records…</button>
+    </div>
+    <div class="card">
+      <strong>Signing key</strong>
+      <div class="notice" id="key-warning" hidden><p id="key-warning-text"></p><button class="secondary" id="key-warning-dismiss">Dismiss warning</button></div>
+      <p class="hint status-line" id="key-status" role="status" aria-live="polite">Reading signing key…</p>
+      <p class="hint">Clones are signed with this key. The device key cannot be exported. An exportable key can be backed up as a password-protected file, so clones stay updatable after reinstalling EchoApp or changing phones. Switching keys changes the signature: clones made with the old key cannot be updated by clones made with the new key.</p>
+      <label class="field"><span>Key file password</span>
+        <input id="key-password" type="password" placeholder="At least 12 characters for export" autocomplete="new-password" />
+      </label>
+      <button class="secondary" id="key-use-exportable">Use exportable key for new clones</button>
+      <button class="secondary" id="key-use-device">Use device key for new clones</button>
+      <button class="secondary" id="key-export">Export signing key…</button>
+      <button class="secondary" id="key-import">Import signing key…</button>
+      <p class="hint">Keep the exported file and its password safe. Anyone with both can sign clones as you.</p>
+    </div>
+    <div class="card">
+      <strong>Compatibility rules</strong>
+      <p class="hint">Local rules suggest proven clone options when you pick an app. Bundled rules ship with EchoApp; your rules are stored on this device only and win over bundled ones. A rule never locks the options — manual changes always override it.</p>
+      <label class="field"><span>Search rules</span><input id="rules-search" type="text" placeholder="Name or package…" autocomplete="off" /></label>
+      <button class="secondary" id="rules-bundled-toggle" aria-expanded="false">Show bundled rules</button>
+      <div id="rules-list" class="rules-list"></div>
+      <strong class="drawable-head" id="rule-form-title">Add your rule</strong>
+      <label class="field"><span>Package, prefix (ends with .) or keyword</span>
+        <input id="rule-package" type="text" placeholder="com.example.app" autocomplete="off" spellcheck="false" />
+      </label>
+      <label class="field"><span>Rule name (optional)</span>
+        <input id="rule-name" type="text" placeholder="e.g. My app — safe settings" autocomplete="off" />
+      </label>
+      <div class="field-row">
+        <label class="field grow"><span>Preset</span>
+          <select id="rule-preset">
+            <option value="safe">Safe</option>
+            <option value="balanced" selected>Balanced</option>
+            <option value="privacy">Privacy</option>
+            <option value="minimal">Minimal</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <label class="field grow"><span>Native libraries</span>
+          <select id="rule-native">
+            <option value="essential" selected>This device only</option>
+            <option value="full">All CPU types</option>
+            <option value="disable">Remove all</option>
+          </select>
+        </label>
+      </div>
+      <label class="row"><span><strong>Merging splits allowed</strong><small>Off = rule turns “Merge splits” off (session install instead)</small></span><input id="rule-merge-allowed" type="checkbox" class="switch" /></label>
+      <label class="row"><span><strong>Keep all permissions</strong><small>Rule clears removed permissions</small></span><input id="rule-keep-permissions" type="checkbox" class="switch" checked /></label>
+      <label class="row"><span><strong>Keep all components</strong><small>Rule clears disabled components/boot receivers</small></span><input id="rule-keep-components" type="checkbox" class="switch" checked /></label>
+      <label class="row"><span><strong>Warning only</strong><small>Lead with a warning banner</small></span><input id="rule-warning-only" type="checkbox" class="switch" /></label>
+      <label class="row"><span><strong>Slim clone</strong><small>Rule turns Slim clone on</small></span><input id="rule-slim" type="checkbox" class="switch" /></label>
+      <label class="field"><span>Note</span>
+        <input id="rule-note" type="text" placeholder="Why these settings?" autocomplete="off" />
+      </label>
+      <button class="secondary" id="rule-save">Save rule</button>
+      <button class="ghost small" id="rule-clear" hidden>Cancel editing</button>
+      <button class="secondary" id="rules-export">Export my rules…</button>
+      <button class="secondary" id="rules-import">Import rules…</button>
+      <p class="hint status-line" id="rules-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="card">
+      <strong>Clone records</strong>
+      <p class="hint">Export clone names, options, presets and logs to a JSON file, or import them on another device. No signing key material is included; export the signing key separately if clones must stay updatable.</p>
+      <label class="field"><span>When an imported clone already exists</span>
+        <select id="records-import-mode">
+          <option value="skip" selected>Skip it (keep mine)</option>
+          <option value="overwrite">Overwrite it with the imported record</option>
+        </select>
+      </label>
+      <button class="secondary" id="records-export">Export clone records…</button>
+      <button class="secondary" id="records-import">Import clone records…</button>
+      <p class="hint status-line" id="records-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="card">
+      <strong>Clone bundle &amp; data</strong>
+      <p class="hint">A clone bundle packs clone records plus the clone APK files EchoApp manages, so clones can move to another device and be installed there. Private clone data is not included: Android blocks EchoApp from reading another app's private storage. Only debuggable clones can export/import private data (Data button on each clone); normal clones cannot, with or without allowBackup. Signing key is exported separately above.</p>
+      <button class="secondary" id="bundle-export">Export clone bundle (records + APKs)…</button>
+      <button class="secondary" id="bundle-import">Import clone bundle…</button>
+      <strong class="drawable-head">Full backup (one file)</strong>
+      <p class="hint">Records + your rules + clone APKs + a backup manifest with the signer fingerprint. Optionally include the exportable signing key, encrypted with a password. The device key can never be exported.</p>
+      <label class="row"><span><strong>Include encrypted signing key</strong><small>Exportable key only</small></span><input id="backup-include-key" type="checkbox" class="switch" /></label>
+      <label class="field"><span>Backup key password</span><input id="backup-key-password" type="password" placeholder="At least 12 characters if including the key" autocomplete="new-password" /></label>
+      <button class="secondary" id="full-backup-export">Export full backup…</button>
+      <p class="hint status-line" id="bundle-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="card" id="updates-card">
+      <strong>Updates</strong>
+      <p class="hint status-line" id="update-current" role="status">Current version: 0.26.0</p>
+      <p class="hint status-line" id="update-status" role="status" aria-live="polite">Not checked yet.</p>
+      <div id="update-notes" class="update-notes" hidden></div>
+      <button class="secondary" id="update-check">Check for updates</button>
+      <button class="primary big" id="update-download" hidden>Download and install</button>
+      <p class="hint">Cloning stays on this device. Internet is used only here, when you tap Check or Download, to get the update from GitHub (iopsa/EchoApp). Nothing is checked automatically. The download is verified with SHA-256 before the installer opens.</p>
+    </div>
+    <div class="card about">
+      <strong>EchoApp 0.26.0</strong>
+      <p><code>echo.celestine.app</code></p>
+      <p>Cloning runs entirely on this device. No account, no registration. Internet is only for the update check above, when you tap it.</p>
+      <p>Clones are signed with v1 + v2 + v3 schemes. The slim release build and the debug build have different signatures: export your clone records and signing key before switching builds, or keep updating the build you already use.</p>
+    </div>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="Main">
+  <button data-go="home" aria-label="Home" class="active" aria-current="page">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22v-8h6v8"/></svg>
+    <span>Home</span>
+  </button>
+  <button data-go="apps" aria-label="Apps">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+    <span>Apps</span>
+  </button>
+  <button data-go="create" aria-label="Create">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    <span>Create</span>
+  </button>
+  <button data-go="clones" aria-label="Cloned">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2"/></svg>
+    <span>Cloned</span>
+    <span class="tab-badge" id="clones-badge" hidden aria-label="Clone updates available">0</span>
+  </button>
+  <button data-go="settings" aria-label="Settings">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
+    <span>Settings</span>
+  </button>
+</nav>
+
+<!-- Center loading overlay: shown during every async process -->
+<div id="loading-overlay" class="loading-overlay" hidden role="alertdialog" aria-live="polite" aria-label="Loading">
+  <div class="loading-card">
+    <div class="spinner" aria-hidden="true"><span></span></div>
+    <p class="loading-title" id="loading-title">Working…</p>
+    <p class="loading-sub" id="loading-sub"></p>
+    <div class="loading-progress" id="loading-progress" hidden>
+      <div class="loading-bar" id="loading-bar" role="progressbar" aria-label="Progress (estimate)" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="loading-bar-fill" id="loading-bar-fill"></div></div>
+      <p class="loading-progress-label" id="loading-progress-label"></p>
+    </div>
+    <button class="secondary" id="loading-stop" hidden>Stop after current</button>
+  </div>
+</div>
+
+<div id="log-modal" class="log-modal" hidden role="dialog" aria-modal="true" aria-labelledby="log-title">
+  <div class="log-card">
+    <div class="log-head"><strong id="log-title">Clone log</strong>
+      <button class="ghost small" id="log-close">Close</button></div>
+    <pre id="log-body" tabindex="0"></pre>
+    <button class="secondary" id="log-copy">Copy log</button>
+    <button class="secondary" id="log-save-rule" hidden>Save options as rule</button>
+  </div>
+</div>
+
+<div id="choice-modal" class="log-modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="choice-title">
+  <div class="log-card choice-card">
+    <div class="log-head"><strong id="choice-title"></strong></div>
+    <p class="choice-body" id="choice-body"></p>
+    <div class="choice-buttons" id="choice-buttons"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+
+<script src="main.js"></script>
+</body>
+</html>
