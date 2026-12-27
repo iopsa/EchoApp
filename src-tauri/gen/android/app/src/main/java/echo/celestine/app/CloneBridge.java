@@ -3445,7 +3445,8 @@ public class CloneBridge {
 
     /**
      * Decode a picked icon with bounds/caps and EXIF orientation
-     * applied, scaled to at most 512px.
+     * applied, center-cropped square at up to 768px so photo
+     * detail survives storage compression in the UI.
      */
     private Bitmap decodeIconBitmap(byte[] bytes) throws Exception {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
@@ -3501,17 +3502,17 @@ public class CloneBridge {
         } catch (Throwable ignored) {
             // No/invalid EXIF: use the bitmap as decoded.
         }
-        int max = 512;
-        if (bmp.getWidth() > max || bmp.getHeight() > max) {
-            float scale = Math.min((float) max / bmp.getWidth(),
-                    (float) max / bmp.getHeight());
-            Bitmap scaled = Bitmap.createScaledBitmap(bmp,
-                    Math.max(1, Math.round(bmp.getWidth() * scale)),
-                    Math.max(1, Math.round(bmp.getHeight() * scale)), true);
-            if (scaled != bmp) {
-                bmp.recycle();
-                bmp = scaled;
-            }
+        int side = Math.min(bmp.getWidth(), bmp.getHeight());
+        int x = (bmp.getWidth() - side) / 2;
+        int y = (bmp.getHeight() - side) / 2;
+        if (side != bmp.getWidth() || side != bmp.getHeight()) {
+            Bitmap cropped = Bitmap.createBitmap(bmp, x, y, side, side);
+            if (cropped != bmp) { bmp.recycle(); bmp = cropped; }
+        }
+        int max = 768;
+        if (bmp.getWidth() > max) {
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp, max, max, true);
+            if (scaled != bmp) { bmp.recycle(); bmp = scaled; }
         }
         return bmp;
     }
@@ -4838,7 +4839,14 @@ public class CloneBridge {
             matrix.postTranslate(-draw.getWidth() / 2f, -draw.getHeight() / 2f);
             if (opts.iconFlipHorizontal) matrix.postScale(-1f, 1f);
             matrix.postRotate(opts.iconRotateDegrees);
-            matrix.postScale((float) w / draw.getWidth(), (float) h / draw.getHeight());
+            if (replacementPng != null) {
+                float cover = Math.max((float) w / draw.getWidth(),
+                        (float) h / draw.getHeight());
+                matrix.postScale(cover, cover);
+            } else {
+                matrix.postScale((float) w / draw.getWidth(),
+                        (float) h / draw.getHeight());
+            }
             matrix.postTranslate(w / 2f, h / 2f);
             canvas.drawBitmap(draw, matrix, paint);
             if (opts.iconBadgeNumber > 0) {
@@ -4919,6 +4927,31 @@ public class CloneBridge {
             parsed.warnings.add(what + " image could not be decoded; "
                     + "the original image is used instead.");
             return null;
+        }
+    }
+
+    /** Normalize a picked replacement (JPEG/PNG/WebP data URI from
+     *  storage) to a 512px center-cropped PNG for the engine. The
+     *  UI stores opaque photos as JPEG so they stay 512px within
+     *  the record cap instead of collapsing to a tiny PNG. */
+    private static byte[] normalizeReplacementIcon(byte[] bytes) {
+        if (bytes == null) return null;
+        try {
+            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (bmp == null) return bytes;
+            int side = Math.min(bmp.getWidth(), bmp.getHeight());
+            Bitmap square = Bitmap.createBitmap(bmp,
+                    (bmp.getWidth() - side) / 2,
+                    (bmp.getHeight() - side) / 2, side, side);
+            Bitmap scaled = Bitmap.createScaledBitmap(square, 512, 512, true);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            boolean ok = scaled.compress(Bitmap.CompressFormat.PNG, 100, out);
+            if (scaled != square) scaled.recycle();
+            if (square != bmp) square.recycle();
+            bmp.recycle();
+            return ok && out.size() > 0 ? out.toByteArray() : bytes;
+        } catch (Throwable e) {
+            return bytes;
         }
     }
 
@@ -5104,8 +5137,9 @@ public class CloneBridge {
         String forceLocale = o.optString("forceLocale", "").trim();
         if (!forceLocale.isEmpty()) opts.forceLocale = forceLocale;
         String iconDataUri = o.optString("replacementIconDataUri", "");
-        opts.replacementIconPng = decodeImageOption(parsed, iconDataUri,
-                8 * 1024 * 1024, "Replacement icon");
+        opts.replacementIconPng = normalizeReplacementIcon(
+                decodeImageOption(parsed, iconDataUri,
+                        8 * 1024 * 1024, "Replacement icon"));
         if (opts.replacementIconPng == null
                 && o.optBoolean("usePickedIcon", false)) {
             // Deliberately no fallback to the bridge's currently

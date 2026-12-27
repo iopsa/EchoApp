@@ -1787,12 +1787,12 @@ try { renderClones(); } catch (e) { /* handlers below must still register */ }
 // --- Installed apps (stage 3) ---
 let installedApps = null;
 const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
-// 0.27.6 root cause: preload filled this cache, then renderApps called
+// 0.27.7 root cause: preload filled this cache, then renderApps called
 // loadIcon() while rows were still in a detached DocumentFragment.
 // Cache hits completed synchronously and loadIcon's isConnected guard
 // discarded the icon, leaving letters. Rows are now appended first.
 // Cache is versioned and failures/invalid URIs are never cached.
-const ICON_CACHE_VERSION = "v2-0.27.6";
+const ICON_CACHE_VERSION = "v2-0.27.7";
 try {
   if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
     iconCacheJs.clear();
@@ -2161,7 +2161,7 @@ function renderApps() {
     iconBoxes.push(iconBox);
   });
   // Append BEFORE loading: detached-fragment cache hits were
-  // discarded by the isConnected guard (0.27.6 root cause).
+  // discarded by the isConnected guard (0.27.7 root cause).
   ul.appendChild(fragment);
   iconBoxes.forEach((iconBox, i) => {
     if (!iconObserver || i < 60) loadIcon(iconBox);
@@ -2308,7 +2308,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.6",
+  currentVersion: "0.27.7",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -2665,7 +2665,9 @@ function drawIconPreview() {
   const off = document.createElement("canvas");
   off.width = size; off.height = size;
   const octx = off.getContext("2d");
-  octx.drawImage(img, 0, 0, size, size);
+  const side = Math.min(img.width, img.height);
+  octx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2,
+    side, side, 0, 0, size, size);
   if ($("icon-gray").checked || tintEnabled) {
     const data = octx.getImageData(0, 0, size, size);
     const tint = parseInt($("icon-tint").value.slice(1), 16);
@@ -2780,6 +2782,51 @@ function downscaleDataUri(uri, maxDim) {
   });
 }
 
+// 0.27.7: keep picked photos at 512px. The old PNG-only shrink
+// halved dimensions until the data URI fit storage, turning a
+// detailed photo into a tiny blurry square. Center-crop square,
+// store opaque images as JPEG, keep PNG only for transparency.
+function preparePickedIconDataUri(uri) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const side = Math.min(img.width, img.height);
+        const draw = dim => {
+          const canvas = document.createElement("canvas");
+          canvas.width = dim; canvas.height = dim;
+          canvas.getContext("2d").drawImage(img,
+            (img.width - side) / 2, (img.height - side) / 2,
+            side, side, 0, 0, dim, dim);
+          return canvas;
+        };
+        const probe = draw(64);
+        const px = probe.getContext("2d").getImageData(0, 0, 64, 64).data;
+        let hasAlpha = false;
+        for (let i = 3; i < px.length; i += 4) {
+          if (px[i] < 250) { hasAlpha = true; break; }
+        }
+        const canvas = draw(512);
+        let out = "";
+        if (hasAlpha) {
+          out = canvas.toDataURL("image/png");
+          if (out.length > MAX_STORED_IMAGE_CHARS) {
+            out = draw(384).toDataURL("image/png");
+          }
+        } else {
+          for (const q of [0.92, 0.85, 0.76, 0.66]) {
+            out = canvas.toDataURL("image/jpeg", q);
+            if (out.length <= MAX_STORED_IMAGE_CHARS) break;
+          }
+        }
+        resolve(out || uri);
+      } catch (e) { resolve(uri); }
+    };
+    img.onerror = () => resolve(uri);
+    img.src = uri;
+  });
+}
+
 $("pick-icon").addEventListener("click", async () => {
   const btn = $("pick-icon");
   const gen = sourceGen;
@@ -2788,7 +2835,7 @@ $("pick-icon").addEventListener("click", async () => {
     const result = await withLoading("Opening image picker…", "Pick an icon image.", async () => {
       const r = await bridgeCall("pickIcon");
       if (!r.ok) { toast(friendlyError(r.error)); return; }
-      const uri = await downscaleDataUri(r.icon, 512);
+      const uri = await preparePickedIconDataUri(r.icon);
       if (gen !== sourceGen) { toast("Source changed. Icon not applied."); return; }
       pickedIconDataUri = uri;
       const img = new Image();

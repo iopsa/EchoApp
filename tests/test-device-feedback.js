@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.6")
+      && html.includes("Current version: 0.27.7")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
@@ -267,7 +267,7 @@ check(kt.includes("setSupportZoom(false)")
       && js.includes("Append BEFORE loading")
       && !js.includes("if (!box.isConnected) return; // list was re-rendered meanwhile"),
     "cached icons applied after rows appended, not discarded detached");
-  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.6"')
+  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.7"')
       && js.includes("echoapp-icon-cache-version")
       && js.includes("function cacheIcon")
       && js.includes("validIconUri"),
@@ -276,5 +276,22 @@ check(kt.includes("setSupportZoom(false)")
       && js.includes("iconDiagnostics")
       && js.includes("Icon log: requested"),
     "in-app icon diagnostics counts visible in Settings/Log");
+}
+{
+  const engine = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/engine/CloneEngine.java"), "utf8");
+  const png = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/engine/PngIcon.java"), "utf8");
+  const bridge4 = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"), "utf8");
+  check(engine.includes("full-bleed whole icon")
+      && engine.includes("resizeCover(PngIcon.decodeForReplacement")
+      && png.includes("static Image resizeCover"),
+    "custom icon bypasses adaptive inset/background, full-bleed cover");
+  check(js.includes("preparePickedIconDataUri")
+      && js.includes('toDataURL("image/jpeg", q)')
+      && bridge4.includes("normalizeReplacementIcon")
+      && bridge4.includes("int max = 768"),
+    "picked photo stays 512px JPEG in storage, normalized to PNG");
 }
 console.log("DEVICE FEEDBACK TESTS PASSED (" + n + " checks)");

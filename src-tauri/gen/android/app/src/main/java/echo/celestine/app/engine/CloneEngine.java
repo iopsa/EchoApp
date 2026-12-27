@@ -1124,12 +1124,18 @@ public final class CloneEngine {
                     }
                 }
             }
-            if (replace && hasMonochrome) {
-                // A replacement image never reaches the monochrome
-                // layer; themed launchers would keep the original
-                // silhouette. Whole-icon fallback bypasses it.
-                unsupported.add("monochrome layer (themed icon "
-                        + "keeps original shape)");
+            if (replace) {
+                // 0.27.7: a picked photo must fill the launcher
+                // frame. Applying it per adaptive layer shrinks it
+                // through the 108dp canvas, inset wrappers and the
+                // original (often white) background, leaving a tiny
+                // blurry square. Always repoint the manifest icon
+                // at one full-bleed generated PNG instead; this
+                // also bypasses monochrome/themed layers.
+                unsupported.add("custom replacement image "
+                        + "(full-bleed whole icon"
+                        + (hasMonochrome ? ", monochrome layer bypassed" : "")
+                        + ")");
             }
             // Vector color refs are not adaptive backgrounds even
             // though reference resolution collected them there;
@@ -1142,8 +1148,8 @@ public final class CloneEngine {
             // Render the fallback image.
             PngIcon.Image img = null;
             if (replace) {
-                img = PngIcon.resize(PngIcon.decodeForReplacement(
-                        opts.replacementIconPng, 1024), 432, 432);
+                img = PngIcon.resizeCover(PngIcon.decodeForReplacement(
+                        opts.replacementIconPng, 1024), 512, 512);
             } else if (!bgPngs.isEmpty() || !fgPngs.isEmpty()) {
                 img = new PngIcon.Image(432, 432);
                 for (byte[] layer : bgPngs) {
@@ -1333,7 +1339,7 @@ public final class CloneEngine {
             // 432px = 108dp adaptive canvas at xxxhdpi. Badge is
             // drawn into the replacement so badge+replace compose;
             // tint/grayscale/flip/rotate mirror bitmap processing.
-            PngIcon.Image img = PngIcon.resize(replacement, 432, 432);
+            PngIcon.Image img = PngIcon.resizeCover(replacement, 512, 512);
             if (opts.iconGrayscale) PngIcon.grayscale(img);
             if (opts.iconTintRgb >= 0) PngIcon.tint(img, opts.iconTintRgb);
             if (opts.iconFlipHorizontal) PngIcon.flipHorizontal(img);
@@ -2211,7 +2217,7 @@ public final class CloneEngine {
                 if (target == null) return null;
                 PngIcon.Image repl = PngIcon.decodeForReplacement(
                         replacementPng, 2048);
-                return PngIcon.encode(PngIcon.resize(
+                return PngIcon.encode(PngIcon.resizeCover(
                         repl, target[0], target[1]));
             }
             if (lower.endsWith(".webp") && options.webpCodec != null) {

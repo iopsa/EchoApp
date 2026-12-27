@@ -722,6 +722,23 @@ final class PngIcon {
         return (ia << 24) | (ir << 16) | (ig << 8) | ib;
     }
 
+    /** Center-crop to target aspect, then resize (full-bleed cover). */
+    static Image resizeCover(Image src, int w, int h) {
+        double target = (double) w / h;
+        double source = (double) src.w / src.h;
+        int cw = src.w, ch = src.h;
+        if (source > target) cw = Math.max(1, (int) Math.round(src.h * target));
+        else if (source < target) ch = Math.max(1, (int) Math.round(src.w / target));
+        int x0 = (src.w - cw) / 2, y0 = (src.h - ch) / 2;
+        Image crop = new Image(cw, ch);
+        crop.profileChunks.addAll(src.profileChunks);
+        for (int y = 0; y < ch; y++) {
+            System.arraycopy(src.argb, (y0 + y) * src.w + x0,
+                    crop.argb, y * cw, cw);
+        }
+        return resize(crop, w, h);
+    }
+
     static void tint(Image img, int rgb) {
         int tr = (rgb >> 16) & 0xff, tg = (rgb >> 8) & 0xff, tb = rgb & 0xff;
         for (int i = 0; i < img.argb.length; i++) {
@@ -863,7 +880,7 @@ final class PngIcon {
     /** Apply icon options to one icon PNG; returns new PNG bytes. */
     static byte[] process(byte[] originalPng, CloneOptions opts, Image replacement) throws IOException {
         Image img = decode(originalPng);
-        if (replacement != null) img = resize(replacement, img.w, img.h);
+        if (replacement != null) img = resizeCover(replacement, img.w, img.h);
         if (opts.iconGrayscale) grayscale(img);
         if (opts.iconTintRgb >= 0) tint(img, opts.iconTintRgb);
         if (opts.iconFlipHorizontal) flipHorizontal(img);
