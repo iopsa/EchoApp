@@ -88,3 +88,8 @@ and the tests expect a throwaway `tests/test.p12` keystore
   Android app: the Java bridge (`CloneBridge`) and the pure-Java
   clone engine (`engine/`).
 - `tests/` — JVM and JS tests plus sample-app fixtures.
+
+## License
+
+EchoApp is released under the MIT License. See the
+[LICENSE](LICENSE) file for the full text.
