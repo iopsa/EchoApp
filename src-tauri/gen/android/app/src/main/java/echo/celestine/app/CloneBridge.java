@@ -5117,6 +5117,16 @@ public class CloneBridge {
         });
     }
 
+    /** JS signals startup preload finished; dismiss native splash. */
+    @JavascriptInterface
+    public void startupSplashDone() {
+        activity.runOnUiThread(() -> {
+            if (activity instanceof MainActivity) {
+                ((MainActivity) activity).dismissNativeSplash();
+            }
+        });
+    }
+
     @JavascriptInterface
     public boolean canInstall() {
         try {

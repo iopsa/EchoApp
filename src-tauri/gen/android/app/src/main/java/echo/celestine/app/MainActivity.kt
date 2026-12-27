@@ -4,12 +4,18 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.webkit.WebView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var bridge: CloneBridge? = null
+  private var splashOverlay: FrameLayout? = null
+  private var splashView: NativeSplashView? = null
+  private var splashWebView: WebView? = null
+  private var splashDismissed = false
+  private var splashStartedAt = 0L
 
   // Wry calls this from setWebView() during super.onCreate(), before
   // Rust loads the frontend URL. Attaching the JavascriptInterface
@@ -19,6 +25,11 @@ class MainActivity : TauriActivity() {
   // to that already-loaded page until a reload, which was the
   // "Native bridge unavailable" device bug.
   override fun onWebViewCreate(webView: WebView) {
+    // Keep the WebView invisible until the native splash finishes:
+    // the first thing drawn is the splash animation, never the app
+    // UI with an animation appearing over it afterwards.
+    if (!splashDismissed) webView.visibility = View.INVISIBLE
+    splashWebView = webView
     super.onWebViewCreate(webView)
     disableZoom(webView)
     applyStatusBarInset(webView)
@@ -79,13 +90,77 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     // No enableEdgeToEdge(): keep content below the status bar.
     super.onCreate(savedInstanceState)
+    // Install the native splash synchronously, still inside
+    // onCreate and therefore before the first frame is drawn.
+    // Apps/icons preload in the WebView underneath it; JS calls
+    // CloneBridge.startupSplashDone() when preload finishes.
+    // A recreated activity (saved state) skips the splash.
+    if (savedInstanceState == null) installNativeSplash()
+    else splashDismissed = true
     // Fallback only: onWebViewCreate normally attached already.
     attachBridgeWhenReady(0)
+  }
+
+  private fun installNativeSplash() {
+    if (splashOverlay != null) return
+    splashStartedAt = android.os.SystemClock.uptimeMillis()
+    val decor = window.decorView as? ViewGroup ?: return
+    val overlay = FrameLayout(this)
+    // Transparent splash view over the theme window background,
+    // which covers the (invisible) WebView completely.
+    overlay.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    overlay.isClickable = true
+    overlay.isFocusable = true
+    val view = NativeSplashView(this)
+    overlay.addView(view, FrameLayout.LayoutParams(
+      FrameLayout.LayoutParams.MATCH_PARENT,
+      FrameLayout.LayoutParams.MATCH_PARENT))
+    decor.addView(overlay, ViewGroup.LayoutParams(
+      ViewGroup.LayoutParams.MATCH_PARENT,
+      ViewGroup.LayoutParams.MATCH_PARENT))
+    splashOverlay = overlay
+    splashView = view
+    // Safety cap: a stuck bridge/preload can never lock the user
+    // on the splash; preload continues behind the app UI.
+    overlay.postDelayed({ dismissNativeSplash() }, 25000)
+  }
+
+  /** Called from JS (via CloneBridge) once startup preload ends. */
+  fun dismissNativeSplash() {
+    if (splashDismissed) return
+    val overlay = splashOverlay
+    if (overlay == null) {
+      splashDismissed = true
+      splashWebView?.visibility = View.VISIBLE
+      return
+    }
+    // Let at least most of one jump/merge cycle play.
+    val elapsed = android.os.SystemClock.uptimeMillis() - splashStartedAt
+    val wait = 1400L - elapsed
+    if (wait > 0) {
+      overlay.postDelayed({ dismissNativeSplash() }, wait)
+      return
+    }
+    splashDismissed = true
+    splashWebView?.visibility = View.VISIBLE
+    findWebView(window.decorView)?.visibility = View.VISIBLE
+    splashView?.stop()
+    overlay.animate().alpha(0f).setDuration(300).withEndAction {
+      (overlay.parent as? ViewGroup)?.removeView(overlay)
+      if (splashOverlay === overlay) {
+        splashOverlay = null
+        splashView = null
+      }
+    }.start()
   }
 
   private fun attachBridgeWhenReady(attempt: Int) {
     val webView = findWebView(window.decorView)
     if (webView != null) {
+      splashWebView = webView
+      if (!splashDismissed && splashOverlay != null) {
+        webView.visibility = View.INVISIBLE
+      }
       disableZoom(webView)
       applyStatusBarInset(webView)
       ensureBridge().attach(webView)

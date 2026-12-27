@@ -2246,7 +2246,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.2",
+  currentVersion: "0.27.3",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -5032,8 +5032,8 @@ try {
 } catch (e) { /* non-fatal */ }
 try { renderClones(); } catch (e) { /* keep startup going */ }
 checkCloneUpdates(); // pill badge count on startup, before opening Cloned
-// Startup splash stays up while apps + icons preload, then fades
-// into the app (or setup gate). Safety cap only prevents a stuck
+// Native startup splash stays up while apps + icons preload,
+// then fades into the app (or setup gate). Safety cap only prevents a stuck
 // bridge from locking the user out; preload continues behind it.
 (async () => {
   const started = Date.now();
@@ -5045,11 +5045,14 @@ checkCloneUpdates(); // pill badge count on startup, before opening Cloned
   } catch (e) { /* enter app; Apps can reload */ }
   const wait = Math.max(0, 1000 - (Date.now() - started));
   if (wait) await new Promise(resolve => setTimeout(resolve, wait));
-  const splash = $("startup-splash");
-  if (splash) {
-    splash.classList.add("done");
-    setTimeout(() => splash.remove(), 400);
-  }
+  // Native splash (installed before the first frame) fades out
+  // now that preload is done and the app UI is ready underneath.
+  try {
+    if (window.LocalClone
+        && typeof window.LocalClone.startupSplashDone === "function") {
+      window.LocalClone.startupSplashDone();
+    }
+  } catch (e) { /* native safety cap dismisses it */ }
 })();
 restoreFromMirrors();
 // The native bridge may attach after the first script run (slow

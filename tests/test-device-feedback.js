@@ -198,11 +198,32 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.2")
+      && html.includes("Current version: 0.27.3")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
       && js.includes('source: "github.com/iopsa/EchoApp"'),
     "update source is the public GitHub repo");
+}
+{
+  // 0.27.3: splash is native, installed before first frame; the
+  // HTML overlay (animation after UI open) must stay gone.
+  const mainActivity = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/MainActivity.kt"),
+    "utf8");
+  const splashView = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/NativeSplashView.java"),
+    "utf8");
+  check(!html.includes('id="startup-splash"'),
+    "no HTML splash overlay after app open");
+  check(mainActivity.includes("installNativeSplash()")
+      && mainActivity.includes("View.INVISIBLE")
+      && mainActivity.includes("dismissNativeSplash"),
+    "native splash installed in onCreate, WebView hidden under it");
+  check(js.includes("startupSplashDone"),
+    "JS signals native splash after preload");
+  check(splashView.includes("NativeSplashView")
+      && splashView.includes("Loading apps"),
+    "native twin-card splash view present");
 }
 console.log("DEVICE FEEDBACK TESTS PASSED (" + n + " checks)");

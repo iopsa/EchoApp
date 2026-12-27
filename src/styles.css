@@ -392,45 +392,5 @@ html.dark .logo-dark,body.dark .logo-dark{display:block!important}
 html.dark .reload-pill,body.dark .reload-pill{background:#ffffff;color:#111827;box-shadow:0 6px 16px rgba(0,0,0,.45)}
 
 
-/* Startup splash: twin cards jump, merge, then settle in the exact
-   overlapping icon position (white front lower-left, purple back
-   upper-right, orbit around them) while apps/icons preload. */
-.startup-splash{position:fixed;inset:0;z-index:40;background:transparent;color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;transition:opacity .35s ease,visibility .35s}
-.startup-splash.done{opacity:0;visibility:hidden;pointer-events:none}
-.splash-stage{position:relative;width:156px;height:156px}
-.splash-orbit{position:absolute;inset:0;width:156px;height:156px;overflow:visible;transform:rotate(-18deg);transform-origin:50% 50%;animation:splash-orbit-turn 2.3s ease-in-out infinite;pointer-events:none}
-.splash-orbit ellipse{fill:none;stroke:#8b5cf6;stroke-width:3;stroke-linecap:round;stroke-dasharray:18 10;animation:splash-orbit-flow 1.15s linear infinite}
-.splash-orbit-back{z-index:0}
-.splash-orbit-front{z-index:4;clip-path:inset(58% 0 0 0)}
-.splash-sparkle{z-index:5;position:absolute;left:18px;top:18px;color:#8b5cf6;font-size:20px;line-height:1;animation:splash-sparkle 1.15s ease-in-out infinite}
-.splash-card{z-index:2;position:absolute;width:84px;height:84px;border-radius:24px;display:block;box-shadow:0 14px 28px rgba(15,23,42,.20);will-change:transform}
-.splash-card i{position:absolute;top:34px;width:9px;height:13px;border-radius:999px;background:#17141f}
-.splash-card i:first-child{left:27px}.splash-card i:last-child{right:27px}
-.splash-card-purple{right:18px;top:16px;background:#7c3aed;animation:splash-purple 1.15s cubic-bezier(.34,1.35,.5,1) infinite}
-.splash-card-purple i{background:#fff}
-.splash-card-white{z-index:3;left:18px;bottom:16px;background:#fff;border:1px solid #e2e8f0;animation:splash-white 1.15s cubic-bezier(.34,1.35,.5,1) infinite}
-html.dark .splash-card-white,body.dark .splash-card-white{background:#fff;border-color:#3a324d}
-@keyframes splash-white{
-  0%{transform:translate(-18px,10px) rotate(-7deg) scale(.94)}
-  32%{transform:translate(17px,-25px) rotate(2deg) scale(1.04)}
-  52%{transform:translate(8px,-8px) rotate(0) scale(1)}
-  68%{transform:translate(0,0) rotate(0) scale(1)}
-  82%{transform:translate(0,-5px) rotate(0) scale(1.015)}
-  100%{transform:translate(-18px,10px) rotate(-7deg) scale(.94)}
-}
-@keyframes splash-purple{
-  0%{transform:translate(18px,-10px) rotate(7deg) scale(.94)}
-  32%{transform:translate(-17px,17px) rotate(-2deg) scale(1.04)}
-  52%{transform:translate(-8px,6px) rotate(0) scale(1)}
-  68%{transform:translate(0,0) rotate(0) scale(1)}
-  82%{transform:translate(0,-5px) rotate(0) scale(1.015)}
-  100%{transform:translate(18px,-10px) rotate(7deg) scale(.94)}
-}
-@keyframes splash-sparkle{0%,100%{transform:scale(.75) rotate(0);opacity:.45}50%{transform:scale(1.15) rotate(20deg);opacity:1}}
-.splash-name{margin-top:18px;font-size:28px;font-weight:800;letter-spacing:-.02em}
-.splash-sub{margin:6px 0 0;color:var(--muted);font-size:14px}
-@media (prefers-reduced-motion:reduce){.splash-card,.splash-sparkle{animation:none}}
-
-@keyframes splash-orbit-flow{to{stroke-dashoffset:-56}}
-@keyframes splash-orbit-turn{0%,100%{transform:rotate(-24deg) scale(.98)}50%{transform:rotate(-10deg) scale(1.02)}}
-@media (prefers-reduced-motion:reduce){.splash-orbit,.splash-orbit ellipse{animation:none}}
+/* Startup splash is native (NativeSplashView, installed before
+   the first frame); no HTML splash overlay anymore. */

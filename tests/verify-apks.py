@@ -20,6 +20,7 @@ BRIDGE_METHODS = [
     "scanOrphanClones","clearKeyWarning","applyImportedBackupKey",
     "clearPendingInstall","checkForUpdate","downloadUpdate","cancelOperation",
     "useExportableKey","useDeviceKey","canInstall","openInstallSettings",
+    "startupSplashDone",
 ]
 REQUIRED_DEX = [
     b"Lecho/celestine/app/MainActivity;",
@@ -36,7 +37,8 @@ REQUIRED_DEX = [
 CRITICAL_CLASSES = [
     "echo/celestine/app/MainActivity","echo/celestine/app/TauriActivity",
     "echo/celestine/app/WryActivity","echo/celestine/app/CloneBridge",
-    "echo/celestine/app/InstallResultReceiver","echo/celestine/app/Rust",
+    "echo/celestine/app/InstallResultReceiver","echo/celestine/app/NativeSplashView",
+    "echo/celestine/app/Rust",
     "echo/celestine/app/RustWebView","echo/celestine/app/RustWebViewClient",
     "echo/celestine/app/RustWebChromeClient","echo/celestine/app/Ipc",
     "app/tauri/plugin/PluginManager",
