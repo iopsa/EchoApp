@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.1")
+      && html.includes("Current version: 0.27.2")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")

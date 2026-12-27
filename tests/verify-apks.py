@@ -18,7 +18,7 @@ BRIDGE_METHODS = [
     "importCloneData","deleteCloneFiles","exportTextFile","importTextFile",
     "mirrorState","loadMirror","storageInfo","cleanupOrphans",
     "scanOrphanClones","clearKeyWarning","applyImportedBackupKey",
-    "clearPendingInstall","checkForUpdate","downloadUpdate",
+    "clearPendingInstall","checkForUpdate","downloadUpdate","cancelOperation",
     "useExportableKey","useDeviceKey","canInstall","openInstallSettings",
 ]
 REQUIRED_DEX = [

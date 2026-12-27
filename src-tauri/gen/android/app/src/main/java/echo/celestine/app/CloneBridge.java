@@ -60,7 +60,9 @@ import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
@@ -165,6 +167,12 @@ public class CloneBridge {
                 t.setDaemon(true);
                 return t;
             });
+    /** Callback ids the user stopped via the overlay Stop button. */
+    private final Set<String> cancelledCallbacks =
+            ConcurrentHashMap.newKeySet();
+    /** Per-callback native cancel actions (disconnect, abandon...). */
+    private final Map<String, Runnable> cancelHooks =
+            new ConcurrentHashMap<>();
     private Uri lastGrantedApkUri;
     private String lastGrantedApkPackage;
     private long grantToken;
@@ -302,6 +310,10 @@ public class CloneBridge {
     }
 
     private void callback(String id, JSONObject result) {
+        if (id != null) {
+            cancelledCallbacks.remove(id);
+            cancelHooks.remove(id);
+        }
         WebView view = webView;
         if (view == null || id == null || result == null) return;
         if (activity.isFinishing() || activity.isDestroyed()) return;
@@ -314,6 +326,35 @@ public class CloneBridge {
                 } catch (Throwable ignored) {}
             });
         } catch (Throwable ignored) {}
+    }
+
+    private boolean isCancelled(String callbackId) {
+        return callbackId != null
+                && cancelledCallbacks.contains(callbackId);
+    }
+
+    private void throwIfCancelled(String callbackId) throws Exception {
+        if (isCancelled(callbackId)) throw new Exception("Stopped.");
+    }
+
+    /**
+     * Overlay Stop button: mark the call cancelled and run its
+     * native cancel action (update download disconnects and deletes
+     * the partial file; an install session is abandoned). JS has
+     * already closed the overlay and rejected its promise, so the
+     * eventual callback for this id is a no-op there. Work that
+     * cannot be interrupted mid-step (clone build) checks the flag
+     * before publishing/opening the installer and discards its
+     * result instead.
+     */
+    @JavascriptInterface
+    public void cancelOperation(String callbackId) {
+        if (callbackId == null) return;
+        cancelledCallbacks.add(callbackId);
+        Runnable hook = cancelHooks.remove(callbackId);
+        if (hook != null) {
+            try { hook.run(); } catch (Throwable ignored) {}
+        }
     }
 
     /** Live progress for a pending bridge call (overlay % + label).
@@ -1875,11 +1916,22 @@ public class CloneBridge {
         if (!claimBusy("update", callbackId)) return;
         startBridgeThread("echo-update-download", () -> {
             File part = null;
-            boolean installerOpened = false;
+            boolean sessionStarted = false;
+            AtomicReference<HttpURLConnection> activeConn =
+                    new AtomicReference<>();
+            cancelHooks.put(callbackId, () -> {
+                HttpURLConnection c = activeConn.get();
+                if (c != null) {
+                    try { c.disconnect(); } catch (Throwable ignored) {}
+                }
+            });
             try {
+                progress(callbackId, 2, "Downloading…");
                 // 1) Checksum first: no expected hash, no download.
+                throwIfCancelled(callbackId);
                 HttpURLConnection sumsConn = openUpdateConnection(
                         sumsUrl, "application/octet-stream");
+                activeConn.set(sumsConn);
                 String sumsText = new String(readCapped(sumsConn,
                         UpdateLogic.MAX_SUMS_BYTES), "UTF-8");
                 String expectedHash = UpdateLogic.parseSha256Sums(
@@ -1911,8 +1963,10 @@ public class CloneBridge {
                 MessageDigest digest =
                         MessageDigest.getInstance("SHA-256");
                 long total = 0;
+                throwIfCancelled(callbackId);
                 HttpURLConnection conn = openUpdateConnection(
                         apkUrl, "application/octet-stream");
+                activeConn.set(conn);
                 try {
                     long declared = conn.getContentLengthLong();
                     if (declared > cap
@@ -1926,7 +1980,11 @@ public class CloneBridge {
                                  new FileOutputStream(part)) {
                         byte[] buf = new byte[65536];
                         int n;
+                        long lastProgressAt = 0;
+                        long sizeForPct = declared > 0 ? declared
+                                : expectedSize;
                         while ((n = in.read(buf)) >= 0) {
+                            throwIfCancelled(callbackId);
                             total += n;
                             if (total > cap) {
                                 throw new Exception(
@@ -1934,7 +1992,22 @@ public class CloneBridge {
                             }
                             digest.update(buf, 0, n);
                             out.write(buf, 0, n);
+                            long now = System.currentTimeMillis();
+                            if (now - lastProgressAt >= 250) {
+                                lastProgressAt = now;
+                                int pct = sizeForPct > 0
+                                        ? (int) Math.min(85,
+                                                5 + total * 80 / sizeForPct)
+                                        : 50;
+                                progress(callbackId, pct,
+                                        "Downloading… "
+                                        + (total / 1048576) + " MB"
+                                        + (sizeForPct > 0
+                                                ? " / " + (sizeForPct / 1048576)
+                                                        + " MB" : ""));
+                            }
                         }
+                        throwIfCancelled(callbackId);
                         out.flush();
                     }
                 } finally {
@@ -1945,6 +2018,7 @@ public class CloneBridge {
                     throw new Exception(
                             "Update download size does not match the release. Nothing was installed.");
                 }
+                progress(callbackId, 88, "Verifying SHA-256…");
                 // 3) Checksum must match exactly, or abort.
                 StringBuilder hex = new StringBuilder();
                 for (byte b : digest.digest()) {
@@ -1978,12 +2052,21 @@ public class CloneBridge {
                     throw new Exception(
                             "Downloaded version is not newer than this one. Nothing was installed.");
                 }
-                // 5) System installer; Android confirmation once.
-                //    No pending-install marker: this process is
-                //    replaced by the update itself, and a marker
-                //    would only risk a false notice on next start.
-                installerOpened = true;
-                openApkInstaller(apk, callbackId, "update", false);
+                // 5) PackageInstaller session (not ACTION_VIEW):
+                //    the system reports confirmation launched and
+                //    the final success/failure back to us, so a
+                //    confirmation that cannot open, a cancelled
+                //    install, or a failure settles with a clear
+                //    retry error instead of leaving the overlay
+                //    stuck at "Opening installer…". No pending
+                //    marker: this process is replaced by the
+                //    update itself on success.
+                throwIfCancelled(callbackId);
+                progress(callbackId, 92, "Opening installer…");
+                sessionStarted = true;
+                List<File> one = new ArrayList<>();
+                one.add(apk);
+                installViaSession(one, callbackId, "update", false, 92, 2);
             } catch (UpdateHttpException e) {
                 deleteQuietly(part);
                 callback(callbackId, updateError(
@@ -1991,15 +2074,17 @@ public class CloneBridge {
                         updateHttpMessage(e, false)));
             } catch (java.io.IOException e) {
                 deleteQuietly(part);
-                callback(callbackId, updateError("offline",
+                callback(callbackId, isCancelled(callbackId)
+                        ? updateError("cancelled", "Stopped.")
+                        : updateError("offline",
                         "Download failed. Check your connection and try again."));
             } catch (Throwable e) {
                 deleteQuietly(part);
                 callback(callbackId, updateError("failed", errMsg(e)));
             } finally {
-                // openApkInstaller releases the busy guard itself
-                // once the installer intent is dispatched.
-                if (!installerOpened) releaseBusy("update", callbackId);
+                // installViaSession releases the busy guard itself
+                // when the session settles (success/failure/stop).
+                if (!sessionStarted) releaseBusy("update", callbackId);
             }
         });
     }
@@ -4103,6 +4188,10 @@ public class CloneBridge {
                 // first and restored if any part fails to publish,
                 // so a failure mid-publish never leaves a mixed
                 // new/old split set behind.
+                if (isCancelled(callbackId)) {
+                    throw new Exception("Stopped. Clone was not "
+                            + "published; previous clone files kept.");
+                }
                 if (!isBusyCurrent("create", callbackId)) {
                     throw new Exception("clone creation was superseded "
                             + "before publishing; previous clone files "
@@ -5096,6 +5185,11 @@ public class CloneBridge {
                                   boolean persistPending) {
         activity.runOnUiThread(() -> {
             try {
+                if (isCancelled(callbackId)) {
+                    callback(callbackId, error("Stopped."));
+                    releaseBusy(busyOp, callbackId);
+                    return;
+                }
                 File apk = apkFile;
                 Uri uri = FileProvider.getUriForFile(activity,
                         activity.getPackageName() + ".fileprovider", apk);
@@ -5250,7 +5344,22 @@ public class CloneBridge {
             openApkInstaller(files.get(0), callbackId, "install", true);
             return;
         }
-        // Multi-part split install via PackageInstaller session.
+        installViaSession(files, callbackId, "install", true, 0, 90);
+    }
+
+    /**
+     * Install APK file(s) in one PackageInstaller session and
+     * settle only on the system's final result (or timeout/stop):
+     * confirmation-launch failure, user cancellation and install
+     * failure all return a clear error instead of hanging the
+     * overlay. Caller must already hold the busy guard (busyOp);
+     * this releases it when the session settles. pctBase/pctSpan
+     * map the write progress into the caller's overall progress.
+     */
+    private void installViaSession(List<File> files, String callbackId,
+                                   String busyOp, boolean persistPending,
+                                   int pctBase, int pctSpan) {
+        // PackageInstaller session install (split clones + self-update).
         startBridgeThread("echo-install", () -> {
             PackageInstaller.Session session = null;
             int sessionId = -1;
@@ -5259,6 +5368,7 @@ public class CloneBridge {
             Handler timeoutHandler = new Handler(Looper.getMainLooper());
             try {
                 InstallResultReceiver.cleanupStale(INSTALL_TIMEOUT_MS);
+                throwIfCancelled(callbackId);
                 PackageInstaller installer =
                         activity.getPackageManager().getPackageInstaller();
                 PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
@@ -5286,18 +5396,20 @@ public class CloneBridge {
                             PackageManager.INSTALL_REASON_USER);
                 }
                 sessionId = installer.createSession(params);
-                try {
-                    CloneEngine.Metadata meta =
-                            CloneEngine.readMetadata(files.get(0));
-                    persistPendingOp("install-session",
-                            installPendingDetail(meta.packageName,
-                                    meta.versionCodeLong,
-                                    meta.versionName, sessionId));
-                } catch (Throwable ignored) {}
+                if (persistPending) {
+                    try {
+                        CloneEngine.Metadata meta =
+                                CloneEngine.readMetadata(files.get(0));
+                        persistPendingOp("install-session",
+                                installPendingDetail(meta.packageName,
+                                        meta.versionCodeLong,
+                                        meta.versionName, sessionId));
+                    } catch (Throwable ignored) {}
+                }
                 session = installer.openSession(sessionId);
                 final long installTotal = Math.max(1, total);
                 final long[] writtenSoFar = {0};
-                progress(callbackId, 2, "Preparing install…");
+                progress(callbackId, pctBase + 2, "Preparing install…");
                 for (int i = 0; i < files.size(); i++) {
                     File apk = files.get(i);
                     // Unique session entry names: parts sharing a
@@ -5310,8 +5422,8 @@ public class CloneBridge {
                         final long baseWritten = writtenSoFar[0];
                         copyStream(in, out, apk.length(), "clone APK part",
                                 done -> progress(callbackId,
-                                        (int) ((baseWritten + done) * 90
-                                                / installTotal),
+                                        pctBase + (int) ((baseWritten + done)
+                                                * pctSpan / installTotal),
                                         "Preparing install…"));
                         writtenSoFar[0] += apk.length();
                         session.fsync(out);
@@ -5328,7 +5440,7 @@ public class CloneBridge {
                     if (awaitingUser) {
                         // Confirmation is on screen: do not abandon
                         // the session silently under the user.
-                        callback(callbackId, error("Split install is "
+                        callback(callbackId, error("Install is "
                                 + "still waiting for your confirmation "
                                 + "in the system installer, so EchoApp "
                                 + "stopped waiting but did NOT abandon "
@@ -5339,12 +5451,12 @@ public class CloneBridge {
                             activity.getPackageManager().getPackageInstaller()
                                     .abandonSession(sid);
                         } catch (Throwable ignored) {}
-                        clearPendingOp("install-session");
-                        callback(callbackId, error("Split install timed out "
+                        if (persistPending) clearPendingOp("install-session");
+                        callback(callbackId, error("Install timed out "
                                 + "waiting for the system installer. The "
                                 + "clone may not be installed; check and retry."));
                     }
-                    releaseBusy("install", callbackId);
+                    releaseBusy(busyOp, callbackId);
                 };
                 InstallResultReceiver.registerProgress(sessionId,
                         () -> progress(callbackId, 98,
@@ -5354,7 +5466,7 @@ public class CloneBridge {
                         // Timeout already settled the UI callback
                         // while confirmation was on screen; the
                         // final result still clears install-pending.
-                        clearPendingOp("install-session");
+                        if (persistPending) clearPendingOp("install-session");
                         return;
                     }
                     timeoutHandler.removeCallbacks(timeout);
@@ -5364,6 +5476,7 @@ public class CloneBridge {
                             o.put("ok", true);
                             o.put("installed", true);
                             o.put("confirmed", true);
+                            o.put("installerOpened", true);
                             o.put("parts", files.size());
                             callback(callbackId, o);
                         } else {
@@ -5372,19 +5485,35 @@ public class CloneBridge {
                     } catch (Throwable e) {
                         callback(callbackId, error(errMsg(e)));
                     } finally {
-                        clearPendingOp("install-session");
-                        releaseBusy("install", callbackId);
+                        if (persistPending) clearPendingOp("install-session");
+                        releaseBusy(busyOp, callbackId);
                     }
                 });
                 timeoutHandler.postDelayed(timeout, INSTALL_TIMEOUT_MS);
+                // Stop button while waiting: abandon the session
+                // and settle now instead of waiting for timeout.
+                cancelHooks.put(callbackId, () -> {
+                    if (!finished.compareAndSet(false, true)) return;
+                    timeoutHandler.removeCallbacks(timeout);
+                    InstallResultReceiver.unregister(sid);
+                    try {
+                        activity.getPackageManager()
+                                .getPackageInstaller()
+                                .abandonSession(sid);
+                    } catch (Throwable ignored) {}
+                    if (persistPending) clearPendingOp("install-session");
+                    callback(callbackId, error("Stopped."));
+                    releaseBusy(busyOp, callbackId);
+                });
                 Intent resultIntent = new Intent(InstallResultReceiver.ACTION);
                 resultIntent.setPackage(activity.getPackageName());
                 int flags = PendingIntent.FLAG_UPDATE_CURRENT;
                 if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
                 PendingIntent pending = PendingIntent.getBroadcast(
                         activity, sessionId, resultIntent, flags);
-                if (!isBusyCurrent("install", callbackId)) {
-                    throw new Exception("split install was superseded "
+                throwIfCancelled(callbackId);
+                if (!isBusyCurrent(busyOp, callbackId)) {
+                    throw new Exception("install was superseded "
                             + "before commit");
                 }
                 progress(callbackId, 95,
@@ -5410,9 +5539,9 @@ public class CloneBridge {
                     } catch (Throwable ignored) {}
                 }
                 if (finished.compareAndSet(false, true)) {
-                    callback(callbackId, error("Failed to start split install: "
+                    callback(callbackId, error("Failed to start install: "
                             + errMsg(e)));
-                    releaseBusy("install", callbackId);
+                    releaseBusy(busyOp, callbackId);
                 }
             }
         });

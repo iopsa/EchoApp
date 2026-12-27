@@ -31,13 +31,13 @@ check(h.parseVersionParts("") === null, "empty rejected");
 check(h.parseVersionParts("0.26.x") === null, "non-numeric rejected");
 
 // Asset picking (only exact release shape + allowed URLs).
-const dl = "https://github.com/iopsa/EchoApp/releases/download/v0.27.1/";
+const dl = "https://github.com/iopsa/EchoApp/releases/download/v0.27.2/";
 const picked = h.pickUpdateAssets([
   { name: "EchoApp-0.26.1-arm64-release.apk",
     url: "https://github.com/iopsa/EchoApp/releases/download/"
       + "v0.26.1/EchoApp-0.26.1-arm64-release.apk", size: 11000000 },
-  { name: "EchoApp-0.27.1-arm64-release.apk",
-    url: dl + "EchoApp-0.27.1-arm64-release.apk", size: 11100000 },
+  { name: "EchoApp-0.27.2-arm64-release.apk",
+    url: dl + "EchoApp-0.27.2-arm64-release.apk", size: 11100000 },
   { name: "EchoApp-0.99.0-arm64-debug.apk",
     url: dl + "EchoApp-0.99.0-arm64-debug.apk", size: 1 },
   { name: "SHA256SUMS", url: dl + "SHA256SUMS", size: 200 },
@@ -46,7 +46,7 @@ const picked = h.pickUpdateAssets([
     size: 1 },
 ]);
 check(picked.apk && picked.apk.name
-    === "EchoApp-0.27.1-arm64-release.apk",
+    === "EchoApp-0.27.2-arm64-release.apk",
   "highest allowed release APK picked");
 check(picked.sums && picked.sums.name === "SHA256SUMS",
   "SHA256SUMS picked");
@@ -56,25 +56,25 @@ check(!h.isReleaseApkName("EchoApp-0.26.1-arm64-debug.apk"),
   "debug name rejected");
 
 // URL validation.
-check(h.isAllowedUpdateUrl(dl + "EchoApp-0.27.1-arm64-release.apk",
-    "EchoApp-0.27.1-arm64-release.apk"), "release URL allowed");
+check(h.isAllowedUpdateUrl(dl + "EchoApp-0.27.2-arm64-release.apk",
+    "EchoApp-0.27.2-arm64-release.apk"), "release URL allowed");
 check(!h.isAllowedUpdateUrl(
-    "http://github.com/iopsa/EchoApp/releases/download/v0.27.1/"
-      + "EchoApp-0.27.1-arm64-release.apk",
-    "EchoApp-0.27.1-arm64-release.apk"), "http rejected");
+    "http://github.com/iopsa/EchoApp/releases/download/v0.27.2/"
+      + "EchoApp-0.27.2-arm64-release.apk",
+    "EchoApp-0.27.2-arm64-release.apk"), "http rejected");
 check(!h.isAllowedUpdateUrl(
-    "https://github.com/other/EchoApp/releases/download/v0.27.1/"
-      + "EchoApp-0.27.1-arm64-release.apk",
-    "EchoApp-0.27.1-arm64-release.apk"), "other repo rejected");
-check(!h.isAllowedUpdateUrl(dl + "EchoApp-0.27.1-arm64-release.apk?x=1",
-    "EchoApp-0.27.1-arm64-release.apk"), "query rejected");
+    "https://github.com/other/EchoApp/releases/download/v0.27.2/"
+      + "EchoApp-0.27.2-arm64-release.apk",
+    "EchoApp-0.27.2-arm64-release.apk"), "other repo rejected");
+check(!h.isAllowedUpdateUrl(dl + "EchoApp-0.27.2-arm64-release.apk?x=1",
+    "EchoApp-0.27.2-arm64-release.apk"), "query rejected");
 
 // SHA256SUMS parse.
 const hash = "0123456789abcdef".repeat(4);
 const sums = hash.toUpperCase()
-  + "  EchoApp-0.27.1-arm64-release.apk\n"
+  + "  EchoApp-0.27.2-arm64-release.apk\n"
   + hash + " *other.apk\n";
-check(h.parseSha256Sums(sums, "EchoApp-0.27.1-arm64-release.apk")
+check(h.parseSha256Sums(sums, "EchoApp-0.27.2-arm64-release.apk")
     === hash, "checksum parsed + lowercased");
 check(h.parseSha256Sums(sums, "EchoApp-0.28.0-arm64-release.apk")
     === null, "missing entry -> null");
@@ -87,14 +87,14 @@ check(html.includes('id="update-check"')
     && html.includes('id="update-download"')
     && html.includes('id="update-notes"'),
   "Updates card has check/download/notes");
-check(html.includes("Current version: 0.27.1"),
-  "card shows current version 0.27.1");
+check(html.includes("Current version: 0.27.2"),
+  "card shows current version 0.27.2");
 check(html.includes("Internet is only used for updates from GitHub, when you tap Check."),
   "plain wording: internet only for update");
 check(js.includes('bridgeCall("checkForUpdate")')
-    && js.includes('bridgeCall("downloadUpdate"'),
-  "bridge update calls wired");
-check(js.includes('currentVersion: "0.27.1"'), "JS version 0.27.1");
+    && js.includes('bridgeCallP("downloadUpdate"'),
+  "bridge update calls wired with real progress");
+check(js.includes('currentVersion: "0.27.2"'), "JS version 0.27.2");
 check(!js.includes("source: null"), "placeholder source removed");
 const bridge = fs.readFileSync(path.join(root,
   "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),
@@ -112,7 +112,7 @@ check(manifest.includes(
 check(!manifest.includes('tools:node="remove"'),
   "INTERNET no longer removed");
 
-// 0.27.1: Atom feed (no REST rate limit) + download button states.
+// 0.27.2: Atom feed (no REST rate limit) + download button states.
 const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
 check(css.includes("#update-download[hidden]{display:none!important}"),
   "hidden download button cannot be overridden by .primary display");
@@ -127,4 +127,20 @@ for (const st of ["idle", "checking", "up-to-date", "error",
 check(bridge.includes("UpdateLogic.RELEASES_ATOM")
     && !bridge.includes("LATEST_RELEASE_API"),
   "native check uses Atom feed, not rate-limited REST API");
+// 0.27.2: self-update stuck at fake stage estimate + Stop button.
+check(!js.includes("Stop after current") && !html.includes("Stop after current"),
+  "stop button renamed to Stop");
+check(html.includes('id="loading-stop" hidden>Stop<'), "Stop label in HTML");
+check(css.includes("#loading-stop[hidden]{display:none!important}"),
+  "hidden Stop cannot be overridden by .secondary display");
+check(js.includes("stopActiveLoading") && js.includes("cancelOperation"),
+  "Stop cancels overlay + native operation immediately");
+check(bridge.includes("public void cancelOperation")
+    && bridge.includes("installViaSession(one, callbackId, \"update\""),
+  "native cancel + self-update installs via PackageInstaller session");
+check(bridge.includes('progress(callbackId, pct,')
+    && bridge.includes("Downloading… "),
+  "native download reports real byte progress");
+check(!js.includes('"Opening installer…"]);'),
+  "no fake stage estimate for update download");
 console.log("UPDATE TESTS PASSED (" + n + " checks)");

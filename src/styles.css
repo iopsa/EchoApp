@@ -308,6 +308,7 @@ html.dark .switch{background:#4b5563}
 html.dark .switch:checked{background:#f3f4f6}
 .app-list li{min-height:64px}
 #loading-stop{margin-top:10px;width:auto;padding:10px 16px}
+#loading-stop[hidden]{display:none!important}
 #result-summary{white-space:pre-wrap;line-height:1.55;font-size:14px}
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}

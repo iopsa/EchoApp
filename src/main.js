@@ -285,7 +285,15 @@ window.__cloneProgress = (id, json) => {
 async function bridgeCall(method, ...args) {
   return bridgeCallP(method, null, ...args);
 }
+let activeLoadingOp = null; // {cancelled, bridgeIds:Set} for Stop
+function cancelledError() {
+  const e = new Error("Stopped.");
+  e.cancelled = true;
+  return e;
+}
+function isCancelled(e) { return !!(e && e.cancelled); }
 async function bridgeCallP(method, onProgress, ...args) {
+  if (activeLoadingOp && activeLoadingOp.cancelled) throw cancelledError();
   if (!window.LocalClone || typeof window.LocalClone[method] !== "function") {
     const ready = await waitForBridge(method, 10000);
     if (!ready) throw new Error("Native bridge unavailable (not running in the Android app).");
@@ -313,7 +321,12 @@ async function bridgeCallP(method, onProgress, ...args) {
     }, timeoutMs);
     pending[id] = { resolve, reject, timer };
     if (onProgress) progressHandlers[id] = onProgress;
-    const settleCleanup = () => { delete progressHandlers[id]; };
+    const op = activeLoadingOp;
+    if (op) op.bridgeIds.add(id);
+    const settleCleanup = () => {
+      delete progressHandlers[id];
+      if (op) op.bridgeIds.delete(id);
+    };
     const origResolve = resolve, origReject = reject;
     resolve = v => { settleCleanup(); origResolve(v); };
     reject = e => { settleCleanup(); origReject(e); };
@@ -409,7 +422,10 @@ function hideLoading() {
 async function withLoading(title, sub, fn, stages) {
   if (busy) return { skipped: true };
   busy = true;
+  const op = { cancelled: false, bridgeIds: new Set() };
+  activeLoadingOp = op;
   showLoading(title, sub);
+  showStopButton(true);
   if (stages && stages.length) {
     // Deterministic stage-based estimate: the bridge reports no byte
     // progress, so the % only reflects which stage we believe we are
@@ -432,12 +448,49 @@ async function withLoading(title, sub, fn, stages) {
   }
   try {
     return await fn();
+  } catch (e) {
+    if (isCancelled(e) || op.cancelled) return { cancelled: true };
+    throw e;
   } finally {
-    busy = false;
-    hideLoading();
-    // A badge recheck requested while the overlay was up runs now.
-    if (badgeRecheckQueued) { badgeRecheckQueued = false; checkCloneUpdates(); }
+    // Only the current op owns the overlay: a stopped op finishing
+    // late must not hide a newer op's overlay.
+    if (activeLoadingOp === op) {
+      activeLoadingOp = null;
+      busy = false;
+      hideLoading();
+    }
+    if (badgeRecheckQueued && !busy) { badgeRecheckQueued = false; checkCloneUpdates(); }
   }
+}
+// Stop: close the overlay NOW, reject the waiting bridge call(s) and
+// tell native to cancel (download disconnects + deletes the partial
+// file, install session is abandoned, a build result is discarded
+// instead of opening the installer).
+function stopActiveLoading() {
+  const op = activeLoadingOp;
+  if (!op || op.cancelled) return;
+  op.cancelled = true;
+  stopAfterCurrent = true;
+  for (const id of Array.from(op.bridgeIds)) {
+    try {
+      if (window.LocalClone
+          && typeof window.LocalClone.cancelOperation === "function") {
+        window.LocalClone.cancelOperation(id);
+      }
+    } catch (e) { /* native cancel is best-effort; UI stops anyway */ }
+    const p = pending[id];
+    if (p) {
+      clearTimeout(p.timer);
+      delete pending[id];
+      delete progressHandlers[id];
+      p.reject(cancelledError());
+    }
+  }
+  op.bridgeIds.clear();
+  activeLoadingOp = null;
+  busy = false;
+  hideLoading();
+  toast("Stopped.");
 }
 
 // --- Toast (replaces alert for validation / errors) ---
@@ -1330,7 +1383,6 @@ async function updateClones(records) {
   const warnings = [];
   stopAfterCurrent = false;
   const result = await withLoading("Updating clones…", "", async () => {
-    showStopButton(total > 1);
     for (let i = 0; i < records.length; i++) {
       const c = records[i];
       const startedAt = Date.now();
@@ -1367,11 +1419,16 @@ async function updateClones(records) {
           persistLastFailure(c.pkg, friendlyError(r.error));
         }
       } catch (e) {
+        if (isCancelled(e)) {
+          clearInterval(ticker);
+          notAttempted = records.length - i;
+          break;
+        }
         failures.push(c.name + " #" + c.number + ": " + friendlyError(e));
         persistLastFailure(c.pkg, friendlyError(e));
       }
       clearInterval(ticker);
-      if (stopAfterCurrent && i < records.length - 1) {
+      if (stopAfterCurrent) {
         notAttempted = records.length - i - 1;
         break;
       }
@@ -1380,6 +1437,12 @@ async function updateClones(records) {
   if (result && result.skipped) {
     toast("Please wait.");
     badgeRecheckQueued = true;
+    return;
+  }
+  if (result && result.cancelled) {
+    clearCreateSource("Stopped.");
+    toast("Stopped. Updated " + done + " of " + total + ".");
+    checkCloneUpdates();
     return;
   }
   // Updating swapped the bridge source to the last updated original
@@ -2183,7 +2246,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.1",
+  currentVersion: "0.27.2",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -2363,21 +2426,34 @@ async function downloadAppUpdate() {
     "Downloading…", async () => {
       let r;
       try {
-        r = await bridgeCall("downloadUpdate", state.apk.name,
-          state.apk.url, state.sums.url, state.apk.size || 0);
+        // Real native progress (bytes downloaded, verify, installer
+        // session) — no timer estimate that can claim "Opening
+        // installer" while the download is still running.
+        r = await bridgeCallP("downloadUpdate", pr => {
+          setLoading("Downloading update", pr.label || "Downloading…",
+            { pct: pr.pct || 0,
+              label: Math.round(pr.pct || 0) + "%" });
+        }, state.apk.name, state.apk.url, state.sums.url,
+          state.apk.size || 0);
       } catch (e) {
+        if (isCancelled(e)) {
+          renderUpdateInfo("Stopped. Tap Download to retry.");
+          return;
+        }
         renderUpdateInfo("Download failed. Try again.");
         return;
       }
-      if (r && r.ok && r.installerOpened) {
+      if (r && r.ok && (r.installed || r.confirmed)) {
+        renderUpdateInfo("Update installed.");
+        toast("Update installed.");
+      } else if (r && r.ok && r.installerOpened) {
         renderUpdateInfo("Confirm install to finish.");
         toast("Confirm install to finish.");
       } else {
         renderUpdateInfo((r && r.error)
           || "Download failed. Try again.");
       }
-    }, ["Downloading…", "Verifying SHA-256…",
-        "Opening installer…"]);
+    });
   if (result && result.skipped) toast("Please wait.");
 }
 try {
@@ -4027,14 +4103,10 @@ function showStopButton(show) {
   if (btn) {
     btn.hidden = !show;
     btn.disabled = false;
-    btn.textContent = "Stop after current";
+    btn.textContent = "Stop";
   }
 }
-$("loading-stop").addEventListener("click", () => {
-  stopAfterCurrent = true;
-  $("loading-stop").disabled = true;
-  $("loading-stop").textContent = "Stopping after current…";
-});
+$("loading-stop").addEventListener("click", stopActiveLoading);
 function showResultSummary(title, text) {
   ["result-summary", "result-summary-apps"].forEach(id => {
     const box = $(id);
