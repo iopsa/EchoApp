@@ -2169,7 +2169,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.26.1",
+  currentVersion: "0.26.3",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -2254,6 +2254,21 @@ function formatUpdateSize(bytes) {
   return " (" + (bytes / 1048576).toFixed(1) + " MB)";
 }
 let updateState = null; // {latestVersion, apk, sums, debugBuild}
+// idle | checking | up-to-date | error | update-available | no-file
+let updateUiState = "idle";
+function setUpdateUiState(state, statusText) {
+  updateUiState = state;
+  const btn = $("update-download");
+  // Download appears only when a newer installable update exists.
+  if (btn) btn.hidden = state !== "update-available" || !updateState;
+  const check = $("update-check");
+  if (check) {
+    check.disabled = state === "checking";
+    check.textContent = state === "checking"
+      ? "Checking…" : "Check for updates";
+  }
+  renderUpdateInfo(statusText);
+}
 function renderUpdateInfo(statusText) {
   const cur = $("update-current");
   if (cur) cur.textContent = "Current version: " + UPDATE_INFO.currentVersion;
@@ -2270,13 +2285,15 @@ function setUpdateNotes(notes) {
   el.hidden = !text;
 }
 async function checkForAppUpdate() {
+  updateState = null;
+  setUpdateUiState("checking", "Checking for updates…");
   const result = await withLoading("Checking for updates",
     "Contacting GitHub…", async () => {
       let r;
       try {
         r = await bridgeCall("checkForUpdate");
       } catch (e) {
-        renderUpdateInfo(String(e && e.message || "").includes(
+        setUpdateUiState("error", String(e && e.message || "").includes(
           "Native bridge unavailable")
           ? "Update check needs the Android app."
           : "Could not check for updates. Try again.");
@@ -2284,9 +2301,9 @@ async function checkForAppUpdate() {
       }
       if (!r || !r.ok) {
         updateState = null;
-        $("update-download").hidden = true;
         setUpdateNotes("");
-        renderUpdateInfo((r && r.error) || "Could not check for updates.");
+        setUpdateUiState("error",
+          (r && r.error) || "Could not check for updates. Try again.");
         return;
       }
       if (typeof r.currentVersion === "string" && r.currentVersion) {
@@ -2302,9 +2319,8 @@ async function checkForAppUpdate() {
         const btn = $("update-download");
         btn.textContent = "Download and install " + r.latestVersion
           + formatUpdateSize(picked.apk.size);
-        btn.hidden = false;
         setUpdateNotes(r.notes);
-        renderUpdateInfo("Update available: " + r.latestVersion
+        setUpdateUiState("update-available", "Update available: " + r.latestVersion
           + " (you have " + UPDATE_INFO.currentVersion + ")."
           + (updateState.debugBuild
             ? " Note: this is the debug build; the release update"
@@ -2313,19 +2329,20 @@ async function checkForAppUpdate() {
             : ""));
       } else if (cmp !== null && cmp > 0) {
         updateState = null;
-        $("update-download").hidden = true;
         setUpdateNotes(r.notes);
-        renderUpdateInfo("Update " + r.latestVersion
+        setUpdateUiState("no-file", "Update " + r.latestVersion
           + " is out, but no installable file was found.");
       } else {
         updateState = null;
-        $("update-download").hidden = true;
         setUpdateNotes("");
-        renderUpdateInfo("You're up to date ("
+        setUpdateUiState("up-to-date", "You're up to date ("
           + UPDATE_INFO.currentVersion + ").");
       }
     });
-  if (result && result.skipped) toast("Another operation is running.");
+  if (result && result.skipped) {
+    setUpdateUiState("idle", "Not checked yet.");
+    toast("Another operation is running.");
+  }
 }
 async function downloadAppUpdate() {
   if (!updateState) return;
@@ -2352,7 +2369,7 @@ async function downloadAppUpdate() {
   if (result && result.skipped) toast("Another operation is running.");
 }
 try {
-  renderUpdateInfo();
+  setUpdateUiState("idle");
   $("update-check").addEventListener("click", checkForAppUpdate);
   $("update-download").addEventListener("click", downloadAppUpdate);
 } catch (e) { /* settings card must not stop the app */ }

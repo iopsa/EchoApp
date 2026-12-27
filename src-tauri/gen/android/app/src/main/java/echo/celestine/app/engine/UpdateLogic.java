@@ -23,6 +23,13 @@ public final class UpdateLogic {
     public static final String REPO = "iopsa/EchoApp";
     public static final String LATEST_RELEASE_API =
             "https://api.github.com/repos/" + REPO + "/releases/latest";
+    /**
+     * Public releases feed. The unauthenticated REST API is capped
+     * at 60 requests/hour per IP and mobile carrier NAT makes that
+     * limit easy to hit, so the check reads this feed instead.
+     */
+    public static final String RELEASES_ATOM =
+            "https://github.com/" + REPO + "/releases.atom";
     private static final String DOWNLOAD_PREFIX =
             "https://github.com/" + REPO + "/releases/download/";
 
@@ -160,6 +167,83 @@ public final class UpdateLogic {
             }
         }
         return null;
+    }
+
+    public static String apkNameForVersion(String version) {
+        if (parseVersion(version) == null) return null;
+        String v = version.trim();
+        if (v.startsWith("v") || v.startsWith("V")) v = v.substring(1);
+        return "EchoApp-" + v + "-arm64-release.apk";
+    }
+
+    public static String downloadUrl(String tag, String assetName) {
+        String url = DOWNLOAD_PREFIX + tag + "/" + assetName;
+        return isAllowedDownloadUrl(url, assetName) ? url : null;
+    }
+
+    /** First Atom entry's release tag, e.g. v0.26.3, or null. */
+    public static String atomLatestTag(String xml) {
+        if (xml == null || xml.length() > MAX_JSON_BYTES) return null;
+        int entry = xml.indexOf("<entry>");
+        if (entry < 0) return null;
+        String marker = "https://github.com/" + REPO + "/releases/tag/";
+        int at = xml.indexOf(marker, entry);
+        if (at < 0) return null;
+        int start = at + marker.length();
+        int end = start;
+        while (end < xml.length()) {
+            char c = xml.charAt(end);
+            if (!(Character.isLetterOrDigit(c) || c == '.' || c == '-'
+                    || c == '+' || c == '_')) break;
+            end++;
+        }
+        String tag = xml.substring(start, end);
+        return parseVersion(tag) == null ? null : tag;
+    }
+
+    private static String atomEntryField(String xml, String tag) {
+        if (xml == null) return "";
+        int entry = xml.indexOf("<entry>");
+        if (entry < 0) return "";
+        String open = "<" + tag;
+        int at = xml.indexOf(open, entry);
+        if (at < 0) return "";
+        int gt = xml.indexOf('>', at);
+        int close = xml.indexOf("</" + tag + ">", gt);
+        if (gt < 0 || close < 0) return "";
+        return xml.substring(gt + 1, close);
+    }
+
+    public static String atomLatestTitle(String xml) {
+        return plainText(atomEntryField(xml, "title"));
+    }
+
+    public static String atomLatestNotes(String xml) {
+        String notes = plainText(atomEntryField(xml, "content"));
+        return notes.length() > MAX_NOTES_CHARS
+                ? notes.substring(0, MAX_NOTES_CHARS) + "\n..." : notes;
+    }
+
+    public static String atomLatestUpdated(String xml) {
+        return plainText(atomEntryField(xml, "updated"));
+    }
+
+    /** Decode the feed's escaped HTML into short plain text. */
+    static String plainText(String raw) {
+        if (raw == null) return "";
+        String s = raw;
+        for (int i = 0; i < 2; i++) {
+            s = s.replace("&lt;", "<").replace("&gt;", ">")
+                    .replace("&quot;", "\"").replace("&#39;", "'")
+                    .replace("&apos;", "'").replace("&amp;", "&");
+        }
+        s = s.replaceAll("(?i)<br\\s*/?>", "\n")
+                .replaceAll("(?i)</(p|li|h[1-6])>", "\n")
+                .replaceAll("<[^>]+>", " ");
+        s = s.replaceAll("[ \\t\\x0B\\f]+", " ")
+                .replaceAll(" *\\n *", "\n")
+                .replaceAll("\\n{3,}", "\n\n");
+        return s.trim();
     }
 
     /**

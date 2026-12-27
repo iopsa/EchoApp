@@ -1644,6 +1644,11 @@ public class CloneBridge {
 
     private HttpURLConnection openUpdateConnection(String url,
             String accept) throws Exception {
+        return openUpdateConnection(url, accept, "GET");
+    }
+
+    private HttpURLConnection openUpdateConnection(String url,
+            String accept, String method) throws Exception {
         String current = url;
         for (int hop = 0; hop <= 5; hop++) {
             if (!UpdateLogic.isAllowedRedirectUrl(current)) {
@@ -1654,6 +1659,7 @@ public class CloneBridge {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
+            conn.setRequestMethod(method);
             conn.setRequestProperty("User-Agent",
                     "EchoApp/" + currentVersionName());
             conn.setRequestProperty("Accept", accept);
@@ -1723,60 +1729,73 @@ public class CloneBridge {
     public void checkForUpdate(String callbackId) {
         startBridgeThread("echo-update-check", () -> {
             try {
+                // Public Atom feed, not the REST API: unauthenticated
+                // API calls are rate-limited per IP (60/hour), which
+                // mobile carrier NAT exhausts quickly.
                 HttpURLConnection conn = openUpdateConnection(
-                        UpdateLogic.LATEST_RELEASE_API,
-                        "application/vnd.github+json");
-                byte[] body = readCapped(conn, UpdateLogic.MAX_JSON_BYTES);
-                JSONObject release = new JSONObject(
-                        new String(body, "UTF-8"));
-                String tag = release.optString("tag_name", "");
-                if (UpdateLogic.parseVersion(tag) == null) {
+                        UpdateLogic.RELEASES_ATOM,
+                        "application/atom+xml");
+                String feed = new String(readCapped(conn,
+                        UpdateLogic.MAX_JSON_BYTES), "UTF-8");
+                String tag = UpdateLogic.atomLatestTag(feed);
+                if (tag == null) {
                     callback(callbackId, updateError("parse",
                             "Could not read the latest release info."));
                     return;
+                }
+                String latest = tag.startsWith("v")
+                        || tag.startsWith("V") ? tag.substring(1) : tag;
+                String apkName = UpdateLogic.apkNameForVersion(latest);
+                String apkUrl = apkName == null ? null
+                        : UpdateLogic.downloadUrl(tag, apkName);
+                String sumsUrl = UpdateLogic.downloadUrl(tag,
+                        "SHA256SUMS");
+                JSONArray assets = new JSONArray();
+                if (apkUrl != null && sumsUrl != null) {
+                    // Prove the checksum file exists and names this
+                    // APK before offering the download button.
+                    HttpURLConnection sumsConn = openUpdateConnection(
+                            sumsUrl, "application/octet-stream");
+                    String sumsText = new String(readCapped(sumsConn,
+                            UpdateLogic.MAX_SUMS_BYTES), "UTF-8");
+                    if (UpdateLogic.parseSha256Sums(sumsText, apkName)
+                            != null) {
+                        long size = 0;
+                        try {
+                            HttpURLConnection head =
+                                    openUpdateConnection(apkUrl,
+                                            "application/octet-stream",
+                                            "HEAD");
+                            size = Math.max(0,
+                                    head.getContentLengthLong());
+                            head.disconnect();
+                        } catch (Throwable ignored) {
+                            // Size is display-only; download re-checks.
+                        }
+                        JSONObject apk = new JSONObject();
+                        apk.put("name", apkName);
+                        apk.put("url", apkUrl);
+                        apk.put("size", size);
+                        assets.put(apk);
+                        JSONObject sums = new JSONObject();
+                        sums.put("name", "SHA256SUMS");
+                        sums.put("url", sumsUrl);
+                        sums.put("size", sumsText.length());
+                        assets.put(sums);
+                    }
                 }
                 JSONObject o = new JSONObject();
                 o.put("ok", true);
                 o.put("currentVersion", currentVersionName());
                 o.put("currentVersionCode", currentVersionCode());
                 o.put("debugBuild", isDebugBuild());
-                o.put("latestVersion", tag.startsWith("v")
-                        || tag.startsWith("V") ? tag.substring(1) : tag);
+                o.put("latestVersion", latest);
                 o.put("tag", tag);
                 o.put("releaseName",
-                        release.optString("name", "").trim());
-                String notes = release.optString("body", "");
-                if (notes.length() > UpdateLogic.MAX_NOTES_CHARS) {
-                    notes = notes.substring(0,
-                            UpdateLogic.MAX_NOTES_CHARS) + "\n...";
-                }
-                o.put("notes", notes.trim());
+                        UpdateLogic.atomLatestTitle(feed));
+                o.put("notes", UpdateLogic.atomLatestNotes(feed));
                 o.put("publishedAt",
-                        release.optString("published_at", ""));
-                JSONArray assets = new JSONArray();
-                JSONArray raw = release.optJSONArray("assets");
-                if (raw != null) {
-                    for (int i = 0; i < raw.length()
-                            && assets.length() < UpdateLogic.MAX_ASSETS;
-                            i++) {
-                        JSONObject a = raw.optJSONObject(i);
-                        if (a == null) continue;
-                        String name = a.optString("name", "");
-                        String url = a.optString(
-                                "browser_download_url", "");
-                        // Only assets the downloader would accept.
-                        if (!UpdateLogic.isReleaseApkName(name)
-                                && !UpdateLogic.isSumsName(name)) continue;
-                        if (!UpdateLogic.isAllowedDownloadUrl(url, name)) {
-                            continue;
-                        }
-                        JSONObject item = new JSONObject();
-                        item.put("name", name);
-                        item.put("url", url);
-                        item.put("size", a.optLong("size", 0));
-                        assets.put(item);
-                    }
-                }
+                        UpdateLogic.atomLatestUpdated(feed));
                 o.put("assets", assets);
                 callback(callbackId, o);
             } catch (UpdateHttpException e) {
@@ -1785,10 +1804,10 @@ public class CloneBridge {
                         updateHttpMessage(e, true)));
             } catch (java.io.IOException e) {
                 callback(callbackId, updateError("offline",
-                        "Could not reach GitHub. Check your connection."));
+                        "Could not reach GitHub. Check your connection and try again."));
             } catch (Throwable e) {
                 callback(callbackId, updateError("parse",
-                        "Could not read the latest release info."));
+                        "Could not read the latest release info. Try again."));
             }
         });
     }

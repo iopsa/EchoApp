@@ -142,6 +142,29 @@ public class TestStage31 {
                 "https://github.com.evil.example/x"),
                 "lookalike host rejected");
 
+        // Atom feed parsing (0.26.3, avoids REST API rate limit).
+        String feed = "<feed><entry><updated>2026-12-27T06:25:20Z</updated>"
+                + "<link href=\"https://github.com/iopsa/EchoApp/releases/tag/v0.26.3\"/>"
+                + "<title>EchoApp 0.26.3</title>"
+                + "<content type=\"html\">&lt;p&gt;Fix &amp;amp; polish.&lt;/p&gt;</content>"
+                + "</entry><entry><link href=\"https://github.com/iopsa/EchoApp/releases/tag/v0.26.1\"/>"
+                + "</entry></feed>";
+        check("v0.26.3".equals(UpdateLogic.atomLatestTag(feed)),
+                "atom first entry tag parsed");
+        check("EchoApp 0.26.3".equals(UpdateLogic.atomLatestTitle(feed)),
+                "atom title parsed");
+        check("Fix & polish.".equals(UpdateLogic.atomLatestNotes(feed)),
+                "atom notes decoded to plain text");
+        check(UpdateLogic.atomLatestTag("<feed></feed>") == null,
+                "empty feed rejected");
+        check("EchoApp-0.26.3-arm64-release.apk".equals(
+                UpdateLogic.apkNameForVersion("0.26.3")),
+                "asset name built from version");
+        check(("https://github.com/iopsa/EchoApp/releases/download/"
+                + "v0.26.3/SHA256SUMS").equals(
+                UpdateLogic.downloadUrl("v0.26.3", "SHA256SUMS")),
+                "download URL built and validated");
+
         System.out.println("TestStage31 PASSED (" + n + " checks)");
     }
 }

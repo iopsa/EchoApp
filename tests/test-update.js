@@ -87,14 +87,14 @@ check(html.includes('id="update-check"')
     && html.includes('id="update-download"')
     && html.includes('id="update-notes"'),
   "Updates card has check/download/notes");
-check(html.includes("Current version: 0.26.1"),
-  "card shows current version 0.26.1");
+check(html.includes("Current version: 0.26.3"),
+  "card shows current version 0.26.3");
 check(html.includes("Internet is used only here"),
   "plain wording: internet only for update");
 check(js.includes('bridgeCall("checkForUpdate")')
     && js.includes('bridgeCall("downloadUpdate"'),
   "bridge update calls wired");
-check(js.includes('currentVersion: "0.26.1"'), "JS version 0.26.1");
+check(js.includes('currentVersion: "0.26.3"'), "JS version 0.26.3");
 check(!js.includes("source: null"), "placeholder source removed");
 const bridge = fs.readFileSync(path.join(root,
   "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),
@@ -111,4 +111,20 @@ check(manifest.includes(
   "INTERNET permission declared");
 check(!manifest.includes('tools:node="remove"'),
   "INTERNET no longer removed");
+
+// 0.26.3: Atom feed (no REST rate limit) + download button states.
+const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
+check(css.includes("#update-download[hidden]{display:none!important}"),
+  "hidden download button cannot be overridden by .primary display");
+check(html.includes('id="update-download" hidden'),
+  "download button hidden by default");
+check(js.includes('btn.hidden = state !== "update-available"'),
+  "download visible only in update-available state");
+for (const st of ["idle", "checking", "up-to-date", "error",
+    "update-available", "no-file"]) {
+  check(js.includes('"' + st + '"'), "update UI state: " + st);
+}
+check(bridge.includes("UpdateLogic.RELEASES_ATOM")
+    && !bridge.includes("LATEST_RELEASE_API"),
+  "native check uses Atom feed, not rate-limited REST API");
 console.log("UPDATE TESTS PASSED (" + n + " checks)");

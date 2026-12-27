@@ -61,6 +61,7 @@ main{padding:10px 18px}
 .primary{background:var(--accent);color:var(--on-accent);border:0;border-radius:12px;padding:14px 16px;font-size:15px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
 .primary:active{opacity:.85}
 .primary.big{width:100%;margin-top:14px}
+.primary[hidden],#update-download[hidden]{display:none!important}
 .primary:disabled{opacity:.5}
 .ghost{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:14px 16px;font-size:15px;font-weight:600;cursor:pointer}
 .ghost:active{background:var(--accent-soft)}
