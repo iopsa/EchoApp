@@ -1786,7 +1786,7 @@ try { renderClones(); } catch (e) { /* handlers below must still register */ }
 
 // --- Installed apps (stage 3) ---
 let installedApps = null;
-const iconCacheJs = new Map(); // access-order LRU, cap 120
+const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
 function invalidateIconCache(pkg) {
   if (!pkg) { iconCacheJs.clear(); return; }
   [...iconCacheJs.keys()].forEach(key => {
@@ -1937,33 +1937,45 @@ function applyPicked(r) {
 let appsStale = false;
 let loadAppsRetryTimer = null;
 let preloadAppsPromise = null;
-// Startup preload: installed apps + every icon fetched in the
-// background and cached, so Apps opens instantly. Only the
-// Reload list button refreshes afterwards.
+// Startup preload: ALL installed apps and ALL of their icons are
+// fetched and cached while the splash is up; Home is only shown
+// after this resolves, so the Apps menu opens instantly with
+// complete icons and never loads again. Only the Reload list
+// button refreshes afterwards. Failed icons retry (3 attempts)
+// inside the preload instead of leaving letter placeholders.
 function preloadAppsAndIcons() {
-  if (preloadAppsPromise || installedApps) return preloadAppsPromise;
+  if (preloadAppsPromise) return preloadAppsPromise;
+  if (installedApps) return Promise.resolve();
   preloadAppsPromise = (async () => {
     try {
       const r = await bridgeCall("listInstalledApps");
       if (!r.ok) return;
       installedApps = r.apps || [];
       appsStale = false;
-      if (document.body.dataset.screen === "apps") renderApps();
       const iconJobs = [];
-      for (const a of visibleInstalledApps()) {
+      for (const a of installedApps) {
         const cacheKey = a.packageName + "|" + (a.versionCode || "")
           + "|" + (a.lastUpdateTime || "");
         if (iconCacheJs.has(cacheKey)) continue;
-        iconJobs.push(queueIconLoad(() => bridgeCall("getAppIcon", a.packageName))
-          .then(ir => {
-            if (ir && ir.ok && ir.icon
-                && String(ir.icon).startsWith("data:image/")) {
-              iconCacheJs.set(cacheKey, ir.icon);
-              while (iconCacheJs.size > 400) {
-                iconCacheJs.delete(iconCacheJs.keys().next().value);
+        iconJobs.push((async () => {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const ir = await queueIconLoad(
+                () => bridgeCall("getAppIcon", a.packageName));
+              if (ir && ir.ok && ir.icon
+                  && String(ir.icon).startsWith("data:image/")) {
+                iconCacheJs.set(cacheKey, ir.icon);
+                while (iconCacheJs.size > 2000) {
+                  iconCacheJs.delete(iconCacheJs.keys().next().value);
+                }
+                return;
               }
+            } catch (e) { /* retry below */ }
+            if (attempt < 2) {
+              await new Promise(res => setTimeout(res, 500 * (attempt + 1)));
             }
-          }).catch(() => {}));
+          }
+        })());
       }
       await Promise.allSettled(iconJobs);
       if (document.body.dataset.screen === "apps") renderApps();
@@ -2128,7 +2140,7 @@ async function loadIcon(box, attempt) {
       }
       uri = r.icon;
       iconCacheJs.set(cacheKey, uri);
-      while (iconCacheJs.size > 400) {
+      while (iconCacheJs.size > 2000) {
         iconCacheJs.delete(iconCacheJs.keys().next().value);
       }
     }
@@ -2246,7 +2258,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.3",
+  currentVersion: "0.27.4",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -5032,18 +5044,15 @@ try {
 } catch (e) { /* non-fatal */ }
 try { renderClones(); } catch (e) { /* keep startup going */ }
 checkCloneUpdates(); // pill badge count on startup, before opening Cloned
-// Native startup splash stays up while apps + icons preload,
-// then fades into the app (or setup gate). Safety cap only prevents a stuck
-// bridge from locking the user out; preload continues behind it.
+// Native startup splash stays up until ALL apps + ALL icons are
+// preloaded and cached, then fades into the app (or setup gate).
+// No short race: Home must not appear with icons still loading.
 (async () => {
   const started = Date.now();
   try {
-    await Promise.race([
-      preloadAppsAndIcons(),
-      new Promise(resolve => setTimeout(resolve, 25000))
-    ]);
+    await preloadAppsAndIcons();
   } catch (e) { /* enter app; Apps can reload */ }
-  const wait = Math.max(0, 1000 - (Date.now() - started));
+  const wait = Math.max(0, 900 - (Date.now() - started));
   if (wait) await new Promise(resolve => setTimeout(resolve, wait));
   // Native splash (installed before the first frame) fades out
   // now that preload is done and the app UI is ready underneath.

@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.3")
+      && html.includes("Current version: 0.27.4")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
@@ -206,8 +206,9 @@ check(kt.includes("setSupportZoom(false)")
     "update source is the public GitHub repo");
 }
 {
-  // 0.27.3: splash is native, installed before first frame; the
-  // HTML overlay (animation after UI open) must stay gone.
+  // 0.27.4: splash like the App Cloner video -- native, before
+  // first frame, transparent window (launcher visible), one
+  // 900 ms cycle then still, no text, no HTML overlay.
   const mainActivity = fs.readFileSync(path.join(root,
     "src-tauri/gen/android/app/src/main/java/echo/celestine/app/MainActivity.kt"),
     "utf8");
@@ -223,7 +224,30 @@ check(kt.includes("setSupportZoom(false)")
   check(js.includes("startupSplashDone"),
     "JS signals native splash after preload");
   check(splashView.includes("NativeSplashView")
-      && splashView.includes("Loading apps"),
-    "native twin-card splash view present");
+      && !splashView.includes("Loading apps")
+      && !splashView.includes("drawText"),
+    "native twin-card splash has no loading text");
+  check(splashView.includes("CYCLE_MS = 900L")
+      && splashView.includes("Math.min(1f, elapsed")
+      && splashView.includes("0.50f / 268f"),
+    "one 900 ms cycle, logo ~50% width, then holds still");
+  const theme = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/res/values/themes.xml"),
+    "utf8");
+  const theme31 = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/res/values-v31/themes.xml"),
+    "utf8");
+  check(theme.includes("windowIsTranslucent")
+      && theme.includes("@android:color/transparent")
+      && theme31.includes("windowSplashScreenBackground"),
+    "transparent starting window, launcher stays visible");
+  check(mainActivity.includes("900L - elapsed")
+      && mainActivity.includes("setDuration(150)"),
+    "no forced splash duration, short 150 ms fade to Home");
+  check(js.includes("for (const a of installedApps)")
+      && js.includes("attempt < 3")
+      && js.includes("await preloadAppsAndIcons();")
+      && !js.includes("Promise.race([\n      preloadAppsAndIcons()"),
+    "splash preloads ALL apps + ALL icons (retried) before Home");
 }
 console.log("DEVICE FEEDBACK TESTS PASSED (" + n + " checks)");

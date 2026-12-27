@@ -15,44 +15,44 @@ import android.provider.Settings;
 import android.view.View;
 
 /**
- * Native earliest-window splash. MainActivity installs this view
- * synchronously in onCreate (before the first frame is drawn and
- * while the WebView is still INVISIBLE), so the approved twin-card
- * animation is the loading screen itself -- never an overlay that
- * appears after the app UI is already open. The view background is
- * transparent; the activity window background (theme) provides the
- * plain light/dark backdrop and covers the UI underneath.
+ * Native earliest-window splash, modelled on the opening the user
+ * showed in a video: no separate fullscreen loading page and no
+ * text. The activity window is translucent with a transparent
+ * background, so the launcher stays visible behind one big logo
+ * (about half the screen width) while apps/icons preload in the
+ * hidden WebView underneath.
  *
- * Animation matches the approved preview: two equal cards jump from
- * the sides, bounce, merge and settle in the exact overlapping icon
- * position (white/front lower-left, purple/back upper-right), the
- * orbit ring's back arc stays hidden behind the cards while the
- * front (lower) arc is visible in front, and the ring dashes travel
- * so the ring reads as rotating.
+ * The twin cards play exactly one short cycle -- jump in from the
+ * sides, bounce, merge into the exact overlapping icon position
+ * (white/front lower-left, purple/back upper-right), orbit ring
+ * travelling once with its back arc hidden behind the cards and
+ * front arc visible -- then the logo holds perfectly still as the
+ * loading indicator until preload finishes. It never loops.
  */
 public class NativeSplashView extends View {
-    private static final long CYCLE_MS = 1600L;
+    private static final long CYCLE_MS = 900L;
 
     // Keyframes from the approved splash-preview.html (dp offsets
     // from stage center, rotation degrees, scale).
     private static final float[] TIMES =
-            {0f, .20f, .38f, .48f, .58f, .78f, .90f, 1f};
+            {0f, .28f, .55f, .68f, .78f, 1f};
     private static final float[][] WHITE = {
             {-72, 34, -10, 1f}, {-52, -38, 2, 1.04f},
             {-22, 18, 4, 1.06f}, {-22, 24, 4, .97f},
-            {-22, 18, 4, 1f}, {-22, 18, 4, 1f},
-            {-52, -30, 0, 1.03f}, {-72, 34, -10, 1f}};
+            {-22, 18, 4, 1f}, {-22, 18, 4, 1f}};
     private static final float[][] PURPLE = {
             {74, -6, 10, 1f}, {54, -58, 0, 1.04f},
             {24, -20, 3, 1.06f}, {24, -14, 3, .97f},
-            {24, -20, 3, 1f}, {24, -20, 3, 1f},
-            {54, -50, 2, 1.03f}, {74, -6, 10, 1f}};
+            {24, -20, 3, 1f}, {24, -20, 3, 1f}};
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final boolean dark;
     private final boolean reducedMotion;
     private final long startedAt = SystemClock.uptimeMillis();
     private boolean running = true;
+    // Pixels per design unit, set in onDraw so the whole logo
+    // (orbit included) spans about half the screen width.
+    private float unit = 0f;
 
     public NativeSplashView(Context context) {
         super(context);
@@ -67,7 +67,7 @@ public class NativeSplashView extends View {
         } catch (Throwable ignored) {}
         reducedMotion = scale == 0f;
         setBackgroundColor(Color.TRANSPARENT);
-        setContentDescription("Loading EchoApp");
+        setContentDescription("EchoApp");
     }
 
     public void stop() {
@@ -87,6 +87,7 @@ public class NativeSplashView extends View {
     }
 
     private float dp(float value) {
+        if (unit > 0f) return value * unit;
         return value * getResources().getDisplayMetrics().density;
     }
 
@@ -112,45 +113,32 @@ public class NativeSplashView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        // Logo (orbit width 268 design units) = ~50% of screen
+        // width, capped by height so landscape stays in frame.
+        unit = Math.min(getWidth() * 0.50f / 268f,
+                getHeight() * 0.55f / 268f);
         float cx = getWidth() / 2f;
-        float cy = getHeight() / 2f - dp(28);
+        float cy = getHeight() / 2f;
         long elapsed = SystemClock.uptimeMillis() - startedAt;
-        float t = reducedMotion ? .68f
-                : (elapsed % CYCLE_MS) / (float) CYCLE_MS;
+        // One cycle only: clamp at the settled icon position and
+        // hold still for however long preload still needs.
+        float t = reducedMotion ? 1f
+                : Math.min(1f, elapsed / (float) CYCLE_MS);
+        long animElapsed = reducedMotion ? CYCLE_MS
+                : Math.min(elapsed, CYCLE_MS);
 
-        // Ground shadow.
-        paint.reset();
-        paint.setAntiAlias(true);
-        paint.setColor(dark ? Color.argb(120, 0, 0, 0)
-                : Color.argb(42, 15, 23, 42));
-        float shadowScale = .86f + .14f * (float) Math.cos(t * Math.PI * 2);
-        canvas.drawOval(new RectF(cx - dp(55) * shadowScale, cy + dp(96),
-                cx + dp(55) * shadowScale, cy + dp(110)), paint);
-
-        drawOrbit(canvas, cx, cy, elapsed, false);
+        drawOrbit(canvas, cx, cy, animElapsed, false);
         float[] purple = sample(PURPLE, t);
         float[] white = sample(WHITE, t);
         drawCard(canvas, cx, cy, purple, true);
         drawCard(canvas, cx, cy, white, false);
-        drawOrbit(canvas, cx, cy, elapsed, true);
+        drawOrbit(canvas, cx, cy, animElapsed, true);
         drawSparkle(canvas, cx - dp(92), cy - dp(88), t);
 
-        // Title + subtitle, matching the approved splash text.
-        paint.reset();
-        paint.setAntiAlias(true);
-        paint.setTextAlign(Paint.Align.CENTER);
-        paint.setColor(dark ? Color.rgb(243, 244, 246)
-                : Color.rgb(15, 23, 42));
-        paint.setTextSize(dp(28));
-        paint.setFakeBoldText(true);
-        canvas.drawText("EchoApp", cx, cy + dp(168), paint);
-        paint.setFakeBoldText(false);
-        paint.setTextSize(dp(14));
-        paint.setColor(dark ? Color.rgb(156, 163, 175)
-                : Color.rgb(100, 116, 139));
-        canvas.drawText("Loading apps…", cx, cy + dp(194), paint);
-
-        if (running && !reducedMotion) postInvalidateOnAnimation();
+        // Stop redrawing once settled: a still logo, no loop.
+        if (running && !reducedMotion && elapsed < CYCLE_MS) {
+            postInvalidateOnAnimation();
+        }
     }
 
     private void drawOrbit(Canvas canvas, float cx, float cy,
@@ -172,8 +160,9 @@ public class NativeSplashView extends View {
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setColor(front ? Color.argb(242, 139, 108, 255)
                 : Color.argb(230, 124, 92, 255));
-        float phase = reducedMotion ? 0
-                : -(elapsed % 2400L) / 2400f * dp(234);
+        // Ring travels once during the single cycle, then rests.
+        float phase = -(Math.min(elapsed, CYCLE_MS)
+                / (float) CYCLE_MS) * dp(234);
         paint.setPathEffect(new DashPathEffect(
                 new float[]{dp(120), dp(34), dp(46), dp(34)}, phase));
         canvas.drawOval(new RectF(-dp(134), -dp(54), dp(134), dp(54)),

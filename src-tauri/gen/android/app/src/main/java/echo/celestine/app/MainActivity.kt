@@ -106,8 +106,9 @@ class MainActivity : TauriActivity() {
     splashStartedAt = android.os.SystemClock.uptimeMillis()
     val decor = window.decorView as? ViewGroup ?: return
     val overlay = FrameLayout(this)
-    // Transparent splash view over the theme window background,
-    // which covers the (invisible) WebView completely.
+    // Transparent splash over a translucent window: the launcher
+    // stays visible behind the big logo, like the opening in the
+    // user's video. No fullscreen backdrop, no loading text.
     overlay.setBackgroundColor(android.graphics.Color.TRANSPARENT)
     overlay.isClickable = true
     overlay.isFocusable = true
@@ -120,9 +121,10 @@ class MainActivity : TauriActivity() {
       ViewGroup.LayoutParams.MATCH_PARENT))
     splashOverlay = overlay
     splashView = view
-    // Safety cap: a stuck bridge/preload can never lock the user
-    // on the splash; preload continues behind the app UI.
-    overlay.postDelayed({ dismissNativeSplash() }, 25000)
+    // Safety cap only for a truly stuck bridge: preload of all
+    // apps/icons normally finishes long before this, and Home
+    // must not show before it does.
+    overlay.postDelayed({ dismissNativeSplash() }, 120000)
   }
 
   /** Called from JS (via CloneBridge) once startup preload ends. */
@@ -134,9 +136,11 @@ class MainActivity : TauriActivity() {
       splashWebView?.visibility = View.VISIBLE
       return
     }
-    // Let at least most of one jump/merge cycle play.
+    // Let the single 900 ms jump/merge cycle finish; after that
+    // the logo already holds still, so dismiss as soon as preload
+    // is done -- no forced extra splash duration.
     val elapsed = android.os.SystemClock.uptimeMillis() - splashStartedAt
-    val wait = 1400L - elapsed
+    val wait = 900L - elapsed
     if (wait > 0) {
       overlay.postDelayed({ dismissNativeSplash() }, wait)
       return
@@ -145,7 +149,7 @@ class MainActivity : TauriActivity() {
     splashWebView?.visibility = View.VISIBLE
     findWebView(window.decorView)?.visibility = View.VISIBLE
     splashView?.stop()
-    overlay.animate().alpha(0f).setDuration(300).withEndAction {
+    overlay.animate().alpha(0f).setDuration(150).withEndAction {
       (overlay.parent as? ViewGroup)?.removeView(overlay)
       if (splashOverlay === overlay) {
         splashOverlay = null
