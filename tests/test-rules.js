@@ -218,6 +218,8 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
   let colorEditsMap = { brand: "#112233" }; // plain object, not a Map
   let drawableReplacementMap = { "res/drawable/a.png": "data:," };
   let splashImageDataUri = "data:,", usePickedIcon = true;
+  let forceLocaleValue = "id";
+  let splashColorRgbValue = 123;
   let pickedIconImg = {}, pickedIconDataUri = "data:,";
   const toasts = [];
   function toast(m) { toasts.push(m); }
@@ -231,7 +233,7 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
   function renderDrawableRows() {}
   const document = documentStub;
   const api2 = {};
-  eval(slice("const PRESET_NOTES", "\ndocument.querySelectorAll(\".preset-btn\").forEach(el =>\n  el.addEventListener")
+  eval(slice("let manifestToggleState", "\ndocument.querySelectorAll(\".preset-btn\").forEach(el =>\n  el.addEventListener")
     + slice("function validateAdvancedOptions", "function collectHexReplacements")
     + slice("function resetManualOptionsForPreset", "function bulkFailurePkg")
     + ";Object.assign(api2, { applyPreset, validateAdvancedOptions,"
@@ -239,8 +241,6 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
     + " getState: () => ({ currentPreset, selectedPermissions,"
     + " selectedComponents, bootReceiversOff, stringEditsMap,"
     + " colorEditsMap, drawableReplacementMap }) });");
-  $("opt-intent-scheme").value = "echoapp";
-  $("opt-intent-host").value = "example.com";
   $("opt-version-code").value = "42";
   permBoxes[0].checked = true;
   api2.applyPreset("balanced", true);
@@ -250,10 +250,8 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
       && Object.keys(st.stringEditsMap).length === 0
       && Object.keys(st.drawableReplacementMap).length === 0,
     "applyPreset clears color/string/drawable edit maps (no .clear crash)");
-  check($("opt-intent-scheme").value === ""
-      && $("opt-intent-host").value === ""
-      && $("opt-version-code").value === "",
-    "applyPreset resets intent scheme/host + version code");
+  check($("opt-version-code").value === "",
+    "applyPreset resets version code");
   check(st.selectedPermissions.size === 0
       && st.selectedComponents.size === 0 && !st.bootReceiversOff,
     "applyPreset balanced clears selections");
@@ -274,19 +272,13 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
   $("opt-min-sdk").value = ""; $("opt-target-sdk").value = "";
   $("opt-hex-entry").value = ""; $("opt-hex-find").value = "";
   $("opt-hex-replace").value = "";
-  $("opt-intent-scheme").value = "1bad scheme";
+  $("opt-min-sdk").value = "35"; $("opt-target-sdk").value = "24";
   let v = api2.validateAdvancedOptions();
-  check(v.fieldId === "opt-intent-scheme" && /scheme/.test(v.message),
-    "validate rejects bad scheme at opt-intent-scheme");
-  $("opt-intent-scheme").value = "echoapp";
-  $("opt-intent-host").value = "https://example.com/path";
+  check(v.fieldId === "opt-min-sdk" && /Minimum SDK/.test(v.message),
+    "validate rejects min SDK above target SDK");
+  $("opt-min-sdk").value = ""; $("opt-target-sdk").value = "";
   v = api2.validateAdvancedOptions();
-  check(v.fieldId === "opt-intent-host" && /hostname/.test(v.message),
-    "validate rejects bad host at opt-intent-host");
-  $("opt-intent-host").value = "*.example.com";
-  v = api2.validateAdvancedOptions();
-  check(v.message === "", "validate accepts valid scheme + wildcard host");
-  $("opt-intent-scheme").value = ""; $("opt-intent-host").value = "";
+  check(v.message === "", "validate accepts blank advanced options");
   $("opt-version-code").value = "2100000001";
   v = api2.validateAdvancedOptions();
   check(v.fieldId === "opt-version-code",

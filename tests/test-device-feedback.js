@@ -59,7 +59,7 @@ check(/\.fab-create\{width:64px;height:64px;border-radius:50%/.test(css),
 check(!js.includes("already exists. Pick another clone number"),
   "duplicate-package block removed");
 check(html.includes('id="edit-banner"'), "edit banner present");
-check(js.includes("Editing existing clone echo"), "edit banner text present");
+check(js.includes('"Editing echo" + state.record.number'), "edit banner text present");
 check(js.includes('editBtn.textContent = "Edit"'), "Cloned Apps Edit action present");
 check(js.includes("function applySavedOptions"), "saved-options prefill present");
 // Extract and run the pure decision helpers.
@@ -191,7 +191,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.26.3")
+      && html.includes("Current version: 0.27.0")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
