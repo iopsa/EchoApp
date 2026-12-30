@@ -27,7 +27,7 @@ const api = {};
 eval(slice("const RULES_KEY", "function clearAppliedRule")
   + slice("function ruleFromOptions", "function saveLearnedRule")
   + slice("function suggestRuleFromError", "function applySuggestedToUi")
-  + slice("function friendlyError", "// New clone options validation")
+  + slice("function friendlyError", "// Saved/rule clone options validation")
   + ";Object.assign(api, { BUNDLED_RULES, sanitizeRule, matchRule,"
   + " ruleFromOptions, suggestRuleFromError, friendlyError });");
 const { BUNDLED_RULES, sanitizeRule, matchRule,
@@ -235,14 +235,15 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
   const document = documentStub;
   const api2 = {};
   eval(slice("let manifestToggleState", "\ndocument.querySelectorAll(\".preset-btn\").forEach(el =>\n  el.addEventListener")
-    + slice("function validateAdvancedOptions", "function collectHexReplacements")
+    + slice("function validateAdvancedOptions", "// Vector-only icon note")
     + slice("function resetManualOptionsForPreset", "function bulkFailurePkg")
     + ";Object.assign(api2, { applyPreset, validateAdvancedOptions,"
-    + " resetManualOptionsForPreset,"
+    + " resetManualOptionsForPreset, loadRemovedUiOptions,"
+    + " collectHexReplacements,"
     + " getState: () => ({ currentPreset, selectedPermissions,"
     + " selectedComponents, bootReceiversOff, stringEditsMap,"
-    + " colorEditsMap, drawableReplacementMap }) });");
-  $("opt-version-code").value = "42";
+    + " colorEditsMap, drawableReplacementMap, removedUiOptions }) });");
+  api2.loadRemovedUiOptions({ versionCode: 42, slimClone: true });
   permBoxes[0].checked = true;
   api2.applyPreset("balanced", true);
   let st = api2.getState();
@@ -251,14 +252,17 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
       && Object.keys(st.stringEditsMap).length === 0
       && Object.keys(st.drawableReplacementMap).length === 0,
     "applyPreset clears color/string/drawable edit maps (no .clear crash)");
-  check($("opt-version-code").value === "",
-    "applyPreset resets version code");
+  check(api2.getState().removedUiOptions.versionCode === -1
+      && api2.getState().removedUiOptions.slimClone === false,
+    "applyPreset resets UI-less version code and slim");
   check(st.selectedPermissions.size === 0
       && st.selectedComponents.size === 0 && !st.bootReceiversOff,
     "applyPreset balanced clears selections");
   check(nativeHooks.find(el => el.value === "essential").checked,
     "applyPreset balanced sets essential native hooks");
   api2.applyPreset("privacy", true);
+  check(api2.getState().removedUiOptions.debuggable === false,
+    "applyPreset privacy sets debuggable false internally");
   st = api2.getState();
   check(st.selectedPermissions.has("android.permission.CAMERA")
       && !st.selectedPermissions.has("android.permission.INTERNET"),
@@ -272,22 +276,40 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
   api2.applyPreset("safe", true);
   check(nativeHooks.find(el => el.value === "full").checked,
     "applyPreset safe sets full native hooks");
-  $("opt-version-code").value = "";
-  $("opt-min-sdk").value = ""; $("opt-target-sdk").value = "";
-  $("opt-hex-entry").value = ""; $("opt-hex-find").value = "";
-  $("opt-hex-replace").value = "";
-  $("opt-min-sdk").value = "35"; $("opt-target-sdk").value = "24";
+  api2.loadRemovedUiOptions({ minSdkOverride: 35, targetSdkOverride: 24 });
   let v = api2.validateAdvancedOptions();
-  check(v.fieldId === "opt-min-sdk" && /Minimum SDK/.test(v.message),
+  check(/Minimum SDK/.test(v.message),
     "validate rejects min SDK above target SDK");
-  $("opt-min-sdk").value = ""; $("opt-target-sdk").value = "";
+  api2.loadRemovedUiOptions({});
   v = api2.validateAdvancedOptions();
-  check(v.message === "", "validate accepts blank advanced options");
-  $("opt-version-code").value = "2100000001";
+  check(v.message === "", "validate accepts default UI-less options");
+  api2.loadRemovedUiOptions({ versionCode: 2100000001 });
   v = api2.validateAdvancedOptions();
-  check(v.fieldId === "opt-version-code",
+  check(/Version code/.test(v.message),
     "validate rejects version code above cap");
-  $("opt-version-code").value = "";
+  // Saved-option round-trip: every UI-less field survives load ->
+  // state -> collect helpers unchanged (0.27.15 section removal).
+  const saved = { versionName: "9.9", versionCode: 777, orientation: 1,
+    debuggable: true, hideFromLauncher: true, slimClone: true,
+    shortcutAlias: true, minSdkOverride: 26, targetSdkOverride: 34,
+    themeStyle: "material-dark",
+    hexReplacements: [{ entry: "classes.dex", find: "00FF",
+      replace: "11ee" }, { entry: "lib/x.so", find: "aa", replace: "bb" }] };
+  api2.loadRemovedUiOptions(saved);
+  const rt = api2.getState().removedUiOptions;
+  check(rt.versionName === "9.9" && rt.versionCode === 777
+      && rt.orientation === 1 && rt.debuggable === true
+      && rt.hideFromLauncher && rt.slimClone && rt.shortcutAlias
+      && rt.minSdkOverride === 26 && rt.targetSdkOverride === 34
+      && rt.themeStyle === "material-dark",
+    "saved UI-less options round-trip through state");
+  check(JSON.stringify(api2.collectHexReplacements()) === JSON.stringify([
+      { entry: "classes.dex", find: "00ff", replace: "11ee" },
+      { entry: "lib/x.so", find: "aa", replace: "bb" }]),
+    "saved hex replacements round-trip (all entries kept)");
+  check(api2.validateAdvancedOptions().message === "",
+    "validate accepts the saved UI-less options");
+  api2.loadRemovedUiOptions({});
   const kept = sanitizeRule({ match: "exact",
     package: "com.example.app", keepPermissions: true,
     keepComponents: true,

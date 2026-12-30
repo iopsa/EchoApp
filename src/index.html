@@ -210,35 +210,6 @@
         <p class="hint">Tap a color to preview.</p>
       </div>
     </div>
-    <h3 class="option-group">Identity &amp; manifest</h3>
-    <div class="card">
-      <div class="field-row">
-        <label class="field grow"><span>Version name override</span>
-          <input id="opt-version-name" type="text" placeholder="Keep original" autocomplete="off" />
-        </label>
-        <label class="field small"><span>Version code</span>
-          <input id="opt-version-code" type="number" min="1" placeholder="Keep" />
-        </label>
-      </div>
-      <div class="field-row">
-        <label class="field grow"><span>Orientation lock</span>
-          <select id="opt-orientation">
-            <option value="-2">Keep original</option>
-            <option value="1">Portrait</option>
-            <option value="0">Landscape</option>
-            <option value="-1">Unspecified</option>
-          </select>
-        </label>
-        <label class="field grow"><span>Debuggable</span>
-          <select id="opt-debuggable">
-            <option value="">Keep original</option>
-            <option value="true">On</option>
-            <option value="false">Off</option>
-          </select>
-        </label>
-      </div>
-      <label class="row"><span><strong>Hide from launcher</strong><small>No launcher icon</small></span><input id="opt-hide-launcher" type="checkbox" class="switch" /></label>
-    </div>
     <h3 class="option-group">Compatibility</h3>
     <div class="card">
       <strong>Native libraries</strong>
@@ -246,43 +217,6 @@
       <label class="row radio-row"><span><strong>This device only</strong><small>Smaller. Recommended.</small></span><input type="radio" name="native-hooks" value="essential" checked /></label>
       <label class="row radio-row"><span><strong>All CPU types</strong><small>Larger. Most compatible.</small></span><input type="radio" name="native-hooks" value="full" /></label>
       <label class="row"><span><strong>Merge splits into one APK</strong><small>One file instead of base + splits. May break some apps.</small></span><input id="opt-merge-splits" type="checkbox" class="switch" /></label>
-    </div>
-    <h3 class="option-group">Size, SDK &amp; advanced</h3>
-    <div class="card">
-      <label class="row"><span><strong>Slim clone</strong><small>Smaller clone. Drops extra files.</small></span><input id="opt-slim-clone" type="checkbox" class="switch" /></label>
-      <label class="row"><span><strong>Shortcut alias</strong><small>Extra launcher shortcut.</small></span><input id="opt-shortcut-alias" type="checkbox" class="switch" /></label>
-      <div class="field-row">
-        <label class="field grow"><span>Minimum SDK override</span>
-          <input id="opt-min-sdk" type="number" min="1" max="100" placeholder="Keep original" />
-        </label>
-        <label class="field grow"><span>Target SDK override</span>
-          <input id="opt-target-sdk" type="number" min="1" max="100" placeholder="Keep original" />
-        </label>
-      </div>
-      <p class="hint">Leave blank unless you know why.</p>
-      <label class="field"><span>Theme style</span>
-        <select id="opt-theme-style">
-          <option value="">Keep original</option>
-          <option value="material-light">Material light</option>
-          <option value="material-dark">Material dark</option>
-          <option value="device-light">Device default light</option>
-          <option value="device-dark">Device default dark</option>
-        </select>
-      </label>
-      <strong class="drawable-head">Hex search &amp; replace (advanced)</strong>
-      <p class="hint">Replace hex bytes in APK files. Same length. Can break clone; original stays safe.</p>
-      <label class="field"><span>APK entry</span>
-        <input id="opt-hex-entry" type="text" placeholder="e.g. classes.dex or lib/*/libx.so" autocomplete="off" spellcheck="false" />
-      </label>
-      <div class="field-row">
-        <label class="field grow"><span>Find (hex)</span>
-          <input id="opt-hex-find" type="text" placeholder="e.g. 00ff10" autocomplete="off" spellcheck="false" />
-        </label>
-        <label class="field grow"><span>Replace (hex)</span>
-          <input id="opt-hex-replace" type="text" placeholder="Same length" autocomplete="off" spellcheck="false" />
-        </label>
-      </div>
-      <p class="hint status-line" id="hex-note" role="status" aria-live="polite"></p>
     </div>
     <p class="hint center" id="fab-source-note">Pick a source first.</p>
     <button class="fab-create" id="create-clone" aria-label="Create clone" title="Create clone">
@@ -340,16 +274,6 @@
       <button class="secondary" id="orphan-scan">Scan clone APKs…</button>
     </div>
     <div class="card">
-      <strong>Compatibility rules</strong>
-      <p class="hint">Learned automatically after cloning.</p>
-      <label class="field"><span>Search rules</span><input id="rules-search" type="text" placeholder="Name or package…" autocomplete="off" /></label>
-      <button class="secondary" id="rules-bundled-toggle" aria-expanded="false">Show bundled rules</button>
-      <div id="rules-list" class="rules-list"></div>
-      <button class="secondary" id="rules-export">Export my rules…</button>
-      <button class="secondary" id="rules-import">Import rules…</button>
-      <p class="hint status-line" id="rules-status" role="status" aria-live="polite"></p>
-    </div>
-    <div class="card">
       <strong>Full backup</strong>
       <p class="hint">One backup file. Key optional, password-protected.</p>
       <label class="row"><span><strong>Include encrypted signing key</strong><small>If exportable</small></span><input id="backup-include-key" type="checkbox" class="switch" /></label>
@@ -366,19 +290,16 @@
     </div>
     <div class="card" id="updates-card">
       <strong>Updates</strong>
-      <p class="hint status-line" id="update-current" role="status">Current version: 0.27.14</p>
+      <p class="hint status-line" id="update-current" role="status">Current version: 0.27.16</p>
       <p class="hint status-line" id="update-status" role="status" aria-live="polite">Not checked yet.</p>
       <div id="update-notes" class="update-notes" hidden></div>
       <button class="secondary" id="update-check">Check for updates</button>
       <button class="primary big" id="update-download" hidden>Download and install</button>
-      <p class="hint">Internet is only used for updates from GitHub, when you tap Check.</p>
+      <p class="hint">Tap Check to look for a new version.</p>
     </div>
     <div class="card about">
-      <strong>EchoApp 0.27.14</strong>
+      <strong>EchoApp 0.27.16</strong>
       <p><code>echo.celestine.app</code></p>
-      <p>Cloning is fully on-device. No account.</p>
-      <p>Keep updating this build to keep your clones updatable.</p>
-      <p class="hint" id="icon-diagnostics">Icon log: no icons requested yet.</p>
     </div>
   </section>
 </main>

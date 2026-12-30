@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.14")
+      && html.includes("Current version: 0.27.16")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
@@ -281,15 +281,15 @@ check(kt.includes("setSupportZoom(false)")
       && js.includes("Append BEFORE loading")
       && !js.includes("if (!box.isConnected) return; // list was re-rendered meanwhile"),
     "cached icons applied after rows appended, not discarded detached");
-  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.14"')
+  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.16"')
       && js.includes("echoapp-icon-cache-version")
       && js.includes("function cacheIcon")
       && js.includes("validIconUri"),
     "icon cache versioned, failures/invalid URIs never cached");
-  check(html.includes('id="icon-diagnostics"')
+  check(!html.includes('id="icon-diagnostics"')
       && js.includes("iconDiagnostics")
       && js.includes("Icon log: requested"),
-    "in-app icon diagnostics counts visible in Settings/Log");
+    "icon diagnostics counts kept for Log, Settings line removed");
 }
 {
   const engine = fs.readFileSync(path.join(root,

@@ -276,16 +276,8 @@ html.dark .fab-create,body.dark .fab-create{background:var(--surface);border-col
 .loading-bar{height:8px;border-radius:99px;background:var(--border);overflow:hidden}
 .loading-bar-fill{height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .35s ease}
 .loading-progress-label{margin:6px 0 0;color:var(--muted);font-size:12px}
-.rules-list{display:flex;flex-direction:column;gap:8px;margin:10px 0 4px}
-.rule-item{border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.5}
-.rule-item .rule-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.rule-item .rule-pkg{color:var(--muted);word-break:break-all}
-.rule-item .rule-note{color:var(--muted);margin:4px 0 0}
 .rule-badge{font-size:11px;font-weight:700;border:1px solid var(--border);border-radius:99px;padding:2px 8px;color:var(--muted)}
 .rule-badge.user{color:var(--accent);border-color:var(--accent)}
-.rule-actions{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
-.rule-actions button{background:var(--accent-soft);color:var(--accent);border:0;border-radius:9px;padding:7px 12px;font-size:13px;font-weight:600;cursor:pointer}
-.rule-actions button.danger{background:transparent;color:var(--danger);border:1px solid var(--danger)}
 #log-save-rule{margin-top:12px}
 
 /* Loop round 2: a11y, tap targets, extended FAB, reduced motion */
@@ -294,7 +286,7 @@ html.dark .fab-create,body.dark .fab-create{background:var(--surface);border-col
 .tabbar button{min-height:48px;min-width:48px;justify-content:center}
 .clone-actions{flex-wrap:wrap}
 .clone-actions button{flex:1 1 30%;min-height:48px}
-.rule-actions button,.ghost.small{min-height:48px}
+.ghost.small{min-height:48px}
 .tint-swatch{width:48px;height:48px}
 .stepper button{width:48px;height:48px}
 #clone-number-value{flex:1;text-align:center;font-size:17px;font-weight:700;min-width:52px;border:0;background:none;color:var(--text);padding:8px 2px}

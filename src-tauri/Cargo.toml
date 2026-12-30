@@ -1,6 +1,6 @@
 [package]
 name = "localclone"
-version = "0.27.14"
+version = "0.27.16"
 description = "EchoApp - basic local cloner for Android arm64"
 authors = ["EchoApp"]
 edition = "2021"

@@ -46,4 +46,6 @@ node test-device-feedback.js
 node test-update.js
 node test-export-log.js
 node test-toast-short.js
+node test-create-sections.js
+node test-auto-save-rule.js
 echo "ALL JVM TESTS PASSED"

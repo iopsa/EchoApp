@@ -729,7 +729,6 @@ let keyHasExportable = false;
 // Signing-key note from the bridge (e.g. software-key fallback).
 // Log only, never a toast (user decision 2026-12-30).
 let keyWarningNote = "";
-let showBundledRules = false;
 let stopAfterCurrent = false;
 let mirrorTimers = {};
 let mirrorWarned = false;
@@ -923,7 +922,6 @@ $("create-clone").addEventListener("click", async () => {
   const editRecord = editState.kind === "edit" ? editState.record : null;
   const advancedError = validateAdvancedOptions();
   if (advancedError.message) {
-    $("hex-note").textContent = advancedError.message;
     showCreateError(advancedError.message, advancedError.fieldId);
     return;
   }
@@ -1095,7 +1093,7 @@ $("create-clone").addEventListener("click", async () => {
     else if (failureOffer) {
       await offerFailureRule(failureOffer.packageName, failureOffer.error, failureOffer.options);
     } else if (learnOffer) {
-      await offerSaveRule(learnOffer.packageName, learnOffer.options);
+      autoSaveLearnedRule(learnOffer.packageName, learnOffer.options);
     }
   } catch (e) {
     persistLastFailure(newPkg, friendlyError(e));
@@ -1532,31 +1530,16 @@ function applySavedOptions(o) {
     .includes(o.preset) ? o.preset : "custom";
   applyPreset(preset, true);
   currentPreset = preset;
-  $("opt-version-name").value = o.versionName || "";
-  $("opt-version-code").value = o.versionCode > 0 ? String(o.versionCode) : "";
-  $("opt-orientation").value = String(
-    o.orientation != null ? o.orientation : -2);
-  $("opt-debuggable").value = o.debuggable == null ? "" : String(o.debuggable);
-  $("opt-hide-launcher").checked = !!o.hideFromLauncher;
+  loadRemovedUiOptions(o);
   manifestToggleState = { allowBackup:o.allowBackup??null, largeHeap:o.largeHeap??null,
     usesCleartextTraffic:o.usesCleartextTraffic??null, resizeableActivity:o.resizeableActivity??null,
     hardwareAccelerated:o.hardwareAccelerated??null, supportsRtl:o.supportsRtl??null,
     extractNativeLibs:o.extractNativeLibs??null, excludeFromRecents:o.excludeFromRecents??null };
   if (o.nativeHooksMode) setNativeHooks(o.nativeHooksMode);
   $("opt-merge-splits").checked = !!o.mergeSplits;
-  $("opt-slim-clone").checked = !!o.slimClone;
-  $("opt-shortcut-alias").checked = !!o.shortcutAlias;
-  $("opt-min-sdk").value = o.minSdkOverride > 0 ? String(o.minSdkOverride) : "";
-  $("opt-target-sdk").value = o.targetSdkOverride > 0
-    ? String(o.targetSdkOverride) : "";
-  $("opt-theme-style").value = o.themeStyle || "";
   intentFilterState = { removeIntentFilters:(o.removeIntentFilters||[]).slice(),
     removeDeepLinkFilters:!!o.removeDeepLinkFilters,
     intentScheme:o.intentScheme||"", intentHost:o.intentHost||"" };
-  const hex = (o.hexReplacements || [])[0];
-  $("opt-hex-entry").value = hex ? (hex.entry || "") : "";
-  $("opt-hex-find").value = hex ? (hex.find || "") : "";
-  $("opt-hex-replace").value = hex ? (hex.replace || "") : "";
   splashColorRgbValue = o.splashColorRgb >= 0 ? o.splashColorRgb : -1;
   splashImageDataUri = o.splashImageDataUri || null;
   forceLocaleValue = o.forceLocale || "";
@@ -1798,6 +1781,7 @@ function renderClones() {
       const removed = l[idx];
       l.splice(idx, 1);
       if (!save(l)) { toast("Could not delete (storage full)."); renderClones(); return; }
+      deleteLearnedRuleIfOrphaned(removed.originalPackage, l);
       let fileNote = "";
       if (choice === "files") {
         // Only delete files no remaining record references.
@@ -1840,7 +1824,7 @@ const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
 // Cache hits completed synchronously and loadIcon's isConnected guard
 // discarded the icon, leaving letters. Rows are now appended first.
 // Cache is versioned and failures/invalid URIs are never cached.
-const ICON_CACHE_VERSION = "v2-0.27.14";
+const ICON_CACHE_VERSION = "v2-0.27.16";
 try {
   if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
     iconCacheJs.clear();
@@ -1915,10 +1899,6 @@ function buildExportLogText(records, iconDiag, exportedAt, echoVersion,
   return lines.join("\n");
 }
 // EXPORT_LOG_END
-function updateIconDiagnostics() {
-  const el = document.getElementById("icon-diagnostics");
-  if (el) el.textContent = iconDiagText();
-}
 function validIconUri(uri) {
   return typeof uri === "string" && uri.startsWith("data:image/")
     && uri.includes(";base64,") && uri.length > 100 && uri.length <= 2000000;
@@ -1954,22 +1934,9 @@ const bulkSelected = new Map();
 // leak into the next source. Preset choice itself is kept, except Custom
 // falls back to Balanced because its manual choices were just reset.
 function resetCreateOptions() {
-  $("opt-version-name").value = "";
-  $("opt-version-code").value = "";
-  $("opt-orientation").value = "-2";
-  $("opt-debuggable").value = "";
-  $("opt-hide-launcher").checked = false;
+  resetRemovedUiOptions();
   resetAdvancedState();
   $("opt-merge-splits").checked = false;
-  $("opt-slim-clone").checked = false;
-  $("opt-shortcut-alias").checked = false;
-  $("opt-min-sdk").value = "";
-  $("opt-target-sdk").value = "";
-  $("opt-theme-style").value = "";
-  $("opt-hex-entry").value = "";
-  $("opt-hex-find").value = "";
-  $("opt-hex-replace").value = "";
-  $("hex-note").textContent = "";
   splashColorRgbValue = -1;
   splashImageDataUri = null;
   forceLocaleValue = "";
@@ -2114,12 +2081,12 @@ function preloadAppsAndIcons() {
               const ir = await queueIconLoad(
                 () => bridgeCall("getAppIcon", a.packageName));
               if (ir && ir.ok && cacheIcon(cacheKey, ir.icon)) {
-                iconDiagnostics.nativeOk++; updateIconDiagnostics();
+                iconDiagnostics.nativeOk++;
                 return;
               }
               iconDiagnostics.nativeFail++;
               iconDiagnostics.lastFailures.push(a.packageName + ": " + ((ir && ir.error) || "invalid icon data"));
-              updateIconDiagnostics();
+             
             } catch (e) { /* retry below */ }
             if (attempt < 2) {
               await new Promise(res => setTimeout(res, 500 * (attempt + 1)));
@@ -2290,7 +2257,7 @@ async function loadIcon(box, attempt) {
       if (!r || !r.ok || !cacheIcon(cacheKey, r.icon)) {
         iconDiagnostics.nativeFail++;
         iconDiagnostics.lastFailures.push(pkg + ": " + ((r && r.error) || "invalid icon data"));
-        updateIconDiagnostics();
+       
         throw new Error((r && r.error) || "Icon unavailable.");
       }
       iconDiagnostics.nativeOk++;
@@ -2298,7 +2265,7 @@ async function loadIcon(box, attempt) {
     }
     // Do not discard detached boxes: applying to the node is safe
     // even if its row is inserted a tick later.
-    updateIconDiagnostics();
+   
     const img = document.createElement("img");
     img.alt = "";
     img.src = uri;
@@ -2306,7 +2273,7 @@ async function loadIcon(box, attempt) {
     box.appendChild(img);
     box.dataset.iconLoaded = "1";
     box.classList.remove("loading");
-    iconDiagnostics.uiApplied++; updateIconDiagnostics();
+    iconDiagnostics.uiApplied++;
   } catch (e) {
     // Retries with backoff: a transient bridge/queue failure must
     // not leave a permanent letter placeholder for a visible app.
@@ -2316,7 +2283,7 @@ async function loadIcon(box, attempt) {
         700 * next);
     } else {
       box.classList.remove("loading"); /* initial letter stays visible */
-      iconDiagnostics.uiFail++; updateIconDiagnostics();
+      iconDiagnostics.uiFail++;
     }
   }
 }
@@ -2414,7 +2381,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.14",
+  currentVersion: "0.27.16",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -2639,15 +2606,14 @@ function collectOptions(num) {
     ? matchRule(picked.packageName, picked) : null;
   const ruleStillApplies = !!(matchedRule
     && matchedRule.id === appliedRule.id);
-  const vc = parseInt($("opt-version-code").value, 10);
-  const deb = $("opt-debuggable").value;
   return {
-    versionName: $("opt-version-name").value.trim(),
-    versionCode: Number.isFinite(vc) && vc > 0 ? vc : -1,
-    orientation: parseInt($("opt-orientation").value, 10),
+    versionName: removedUiOptions.versionName.trim(),
+    versionCode: removedUiOptions.versionCode > 0
+      ? removedUiOptions.versionCode : -1,
+    orientation: removedUiOptions.orientation,
     removePermissions,
-    debuggable: deb === "" ? null : deb === "true",
-    hideFromLauncher: $("opt-hide-launcher").checked,
+    debuggable: removedUiOptions.debuggable,
+    hideFromLauncher: removedUiOptions.hideFromLauncher,
     allowBackup: manifestToggleState.allowBackup,
     largeHeap: manifestToggleState.largeHeap,
     usesCleartextTraffic: manifestToggleState.usesCleartextTraffic,
@@ -2678,13 +2644,13 @@ function collectOptions(num) {
     mergeSplits: $("opt-merge-splits").checked,
     ruleId: ruleStillApplies ? appliedRule.id : "",
     ruleName: ruleStillApplies ? appliedRule.name : "",
-    slimClone: $("opt-slim-clone").checked,
-    minSdkOverride: parseInt($("opt-min-sdk").value, 10) > 0
-      ? parseInt($("opt-min-sdk").value, 10) : -1,
-    targetSdkOverride: parseInt($("opt-target-sdk").value, 10) > 0
-      ? parseInt($("opt-target-sdk").value, 10) : -1,
-    themeStyle: $("opt-theme-style").value || "",
-    shortcutAlias: $("opt-shortcut-alias").checked,
+    slimClone: removedUiOptions.slimClone,
+    minSdkOverride: removedUiOptions.minSdkOverride > 0
+      ? removedUiOptions.minSdkOverride : -1,
+    targetSdkOverride: removedUiOptions.targetSdkOverride > 0
+      ? removedUiOptions.targetSdkOverride : -1,
+    themeStyle: removedUiOptions.themeStyle || "",
+    shortcutAlias: removedUiOptions.shortcutAlias,
     hexReplacements: collectHexReplacements(),
     splashColorRgb: splashColorRgbValue,
     splashImageDataUri: splashImageDataUri || "",
@@ -2978,6 +2944,40 @@ let manifestToggleState = { allowBackup:null, largeHeap:null, usesCleartextTraff
   extractNativeLibs:null, excludeFromRecents:null };
 let intentFilterState = { removeIntentFilters:[], removeDeepLinkFilters:false,
   intentScheme:"", intentHost:"" };
+// Identity & manifest and Size, SDK & advanced sections removed from
+// the Create UI (0.27.15, user choice). Their values live in memory
+// only, so saved clones, rules, presets and failure recovery still
+// apply them through the engine exactly as before.
+function defaultRemovedUiOptions() {
+  return { versionName:"", versionCode:-1, orientation:-2,
+    debuggable:null, hideFromLauncher:false, slimClone:false,
+    shortcutAlias:false, minSdkOverride:-1, targetSdkOverride:-1,
+    themeStyle:"", hexReplacements:[] };
+}
+let removedUiOptions = defaultRemovedUiOptions();
+function resetRemovedUiOptions() {
+  removedUiOptions = defaultRemovedUiOptions();
+}
+function loadRemovedUiOptions(o) {
+  o = o || {};
+  removedUiOptions = {
+    versionName: typeof o.versionName === "string" ? o.versionName : "",
+    versionCode: o.versionCode > 0 ? o.versionCode : -1,
+    orientation: Number.isFinite(o.orientation) ? o.orientation : -2,
+    debuggable: o.debuggable == null ? null : !!o.debuggable,
+    hideFromLauncher: !!o.hideFromLauncher,
+    slimClone: !!o.slimClone,
+    shortcutAlias: !!o.shortcutAlias,
+    minSdkOverride: o.minSdkOverride > 0 ? o.minSdkOverride : -1,
+    targetSdkOverride: o.targetSdkOverride > 0 ? o.targetSdkOverride : -1,
+    themeStyle: typeof o.themeStyle === "string" ? o.themeStyle : "",
+    hexReplacements: (Array.isArray(o.hexReplacements)
+      ? o.hexReplacements : []).map(h => ({
+        entry: h && typeof h.entry === "string" ? h.entry : "",
+        find: h && typeof h.find === "string" ? h.find : "",
+        replace: h && typeof h.replace === "string" ? h.replace : "" }))
+  };
+}
 function resetAdvancedState(){ manifestToggleState={allowBackup:null,largeHeap:null,usesCleartextTraffic:null,resizeableActivity:null,hardwareAccelerated:null,supportsRtl:null,extractNativeLibs:null,excludeFromRecents:null}; intentFilterState={removeIntentFilters:[],removeDeepLinkFilters:false,intentScheme:"",intentHost:""}; }
 const PRESET_NOTES = {
   safe: "Safe: keep everything. Most compatible.",
@@ -3019,9 +3019,9 @@ function applyPreset(name, silent) {
   selectedComponents.clear();
   bootReceiversOff = false;
   resetAdvancedState();
-  $("opt-orientation").value = "-2";
-  $("opt-debuggable").value = "";
-  $("opt-hide-launcher").checked = false;
+  removedUiOptions.orientation = -2;
+  removedUiOptions.debuggable = null;
+  removedUiOptions.hideFromLauncher = false;
   if (name === "safe") {
     setNativeHooks("full");
   } else if (name === "balanced") {
@@ -3039,7 +3039,7 @@ function applyPreset(name, silent) {
     sourceComponents.forEach(c => { if (c.boot) selectedComponents.add(c.type + ":" + c.name); });
     manifestToggleState.allowBackup = false;
     manifestToggleState.usesCleartextTraffic = false;
-    $("opt-debuggable").value = "false";
+    removedUiOptions.debuggable = false;
   }
   updateOptionsSummary();
   if (!silent) toast(PRESET_NOTES[name]);
@@ -3394,7 +3394,7 @@ function applyRuleForSource(r) {
   applyPreset(rule.preset, true);
   setNativeHooks(rule.nativeHooksMode);
   $("opt-merge-splits").checked = rule.mergeAllowed === true;
-  $("opt-slim-clone").checked = rule.slimClone === true;
+  removedUiOptions.slimClone = rule.slimClone === true;
   if (rule.keepPermissions) {
     selectedPermissions.clear();
   }
@@ -3449,34 +3449,31 @@ function saveLearnedRule(packageName, options, note, name) {
     && x.id !== rule.id);
   rules.push(rule);
   if (!saveUserRules(rules)) return null;
-  renderRules();
   return rule;
 }
-async function offerSaveRule(packageName, options) {
+// 0.27.16 (user choice): no post-clone dialog. A successful clone
+// auto-saves its options as the exact-match rule for the original
+// package, replacing any previous one. Silent: no dialog, no toast,
+// and a storage failure never breaks the clone flow.
+function autoSaveLearnedRule(packageName, options) {
   if (!packageName || !options) return;
-  const existing = loadUserRules().find(x => x.match === "exact"
-    && x.package.toLowerCase() === packageName.toLowerCase());
-  const candidate = ruleFromOptions(packageName, options);
-  if (existing && candidate
-      && existing.preset === candidate.preset
-      && existing.nativeHooksMode === candidate.nativeHooksMode
-      && existing.mergeAllowed === candidate.mergeAllowed
-      && !!existing.slimClone === !!candidate.slimClone
-      && !!existing.keepPermissions === !!candidate.keepPermissions
-      && !!existing.keepComponents === !!candidate.keepComponents
-      && sameStringList(existing.removedPermissions,
-          candidate.removedPermissions)
-      && sameStringList(existing.disabledComponents,
-          candidate.disabledComponents)) return;
-  const choice = await choiceDialog(existing ? "Replace your rule?" : "Save as compatibility rule?",
-    "Clone built. Save these options as a rule for " + packageName + "?" + (existing ? " Replaces your old rule." : ""),
-    [{ label: "Not now", value: "no" },
-     { label: "Save rule", value: "yes", primary: true }]);
-  if (choice === "yes") {
-    const saved = saveLearnedRule(packageName, options);
-    toast(saved ? "Rule saved for " + packageName + "."
-      : "Rule not saved. Storage full.");
-  }
+  try { saveLearnedRule(packageName, options); } catch (e) { /* silent */ }
+}
+// Config lives as long as a clone of the original does: deleting the
+// last clone record of an original package deletes its learned
+// exact-match rule too. Bundled rules and prefix/keyword user rules
+// are never touched.
+function deleteLearnedRuleIfOrphaned(originalPackage, remainingRecords) {
+  if (!originalPackage || typeof originalPackage !== "string") return;
+  const wanted = originalPackage.toLowerCase();
+  const stillUsed = (remainingRecords || []).some(x => x
+    && typeof x.originalPackage === "string"
+    && x.originalPackage.toLowerCase() === wanted);
+  if (stillUsed) return;
+  const rules = loadUserRules();
+  const kept = rules.filter(x => !(x.match === "exact"
+    && x.package.toLowerCase() === wanted));
+  if (kept.length !== rules.length) saveUserRules(kept);
 }
 // Known failure patterns -> a safer rule the user can save (and apply now).
 function suggestRuleFromError(errorText, options) {
@@ -3527,7 +3524,7 @@ function applySuggestedToUi(suggestion) {
   applyPreset(o.preset || "safe", true);
   setNativeHooks(o.nativeHooksMode || "full");
   $("opt-merge-splits").checked = o.mergeSplits === true;
-  if (suggestion.kind === "slim") $("opt-slim-clone").checked = true;
+  if (suggestion.kind === "slim") removedUiOptions.slimClone = true;
   if (suggestion.kind === "icon") {
     // Actually clear the picked replacement image, or "apply now"
     // retries the exact icon choice that just failed.
@@ -3596,7 +3593,7 @@ function friendlyError(raw) {
   if (/no such file|file not found|enoent|does not exist/.test(t))
     return "File missing. Pick it again.";
   if (/insufficient_storage|insufficient storage/.test(t))
-    return "Not enough storage. Free space or use Slim clone.";
+    return "Not enough storage. Free space, retry.";
   if (/conflicting_provider|conflicting provider/.test(t))
     return "Provider authority clash. Try Safe.";
   if (/no_matching_abis|no matching abis/.test(t))
@@ -3604,7 +3601,7 @@ function friendlyError(raw) {
   if (/missing_split|missing split/.test(t))
     return "A split part is missing. Turn off Merge splits.";
   if (/older_sdk|newer_sdk|requires a newer|sdk version/.test(t))
-    return "SDK settings do not fit. Clear SDK overrides.";
+    return "SDK settings do not fit this device.";
   if (/invalid_apk|parse_failed|not a valid apk/.test(t))
     return "Clone file unreadable. Clone again; try Safe.";
   if (/duplicate_package/.test(t))
@@ -3622,27 +3619,26 @@ function friendlyError(raw) {
   if (/timed out|stopped waiting/.test(t)) return original.slice(0, 500);
   return original.slice(0, 500);
 }
-// New clone options validation (slim/SDK/theme/shortcut/hex). Returns
-// {message, fieldId}; message "" when valid. Hex same-length both sides.
+// Saved/rule clone options validation (version code, SDK, scheme,
+// host, hex). These fields have no Create UI anymore; validation
+// still guards values carried in from saved clones and backups.
+// Returns {message, fieldId}; message "" when valid.
 function validateAdvancedOptions() {
-  const bad = (message, fieldId) => ({ message, fieldId });
-  const vcRaw = $("opt-version-code").value.trim();
-  if (vcRaw && (!/^\d+$/.test(vcRaw) || +vcRaw < 1
-      || +vcRaw > 2100000000))
-    return bad("Version code: 1–2100000000, or blank.", "opt-version-code");
-  const minSdk = $("opt-min-sdk").value.trim();
-  const targetSdk = $("opt-target-sdk").value.trim();
-  const sdkOk = v => v === "" || (/^\d+$/.test(v) && +v >= 1 && +v <= 100);
-  if (!sdkOk(minSdk))
-    return bad("Min SDK: 1–100, or blank.", "opt-min-sdk");
-  if (!sdkOk(targetSdk))
-    return bad("Target SDK: 1–100, or blank.", "opt-target-sdk");
-  if (minSdk && targetSdk && +minSdk > +targetSdk)
-    return bad("Minimum SDK cannot be higher than target SDK.", "opt-min-sdk");
+  const bad = message => ({ message, fieldId: "" });
+  const vc = removedUiOptions.versionCode;
+  if (vc > 2100000000)
+    return bad("Version code: 1\u20132100000000, or blank.");
+  const minSdk = removedUiOptions.minSdkOverride;
+  const targetSdk = removedUiOptions.targetSdkOverride;
+  const sdkOk = v => v <= 0 || v <= 100;
+  if (!sdkOk(minSdk)) return bad("Min SDK: 1\u2013100, or blank.");
+  if (!sdkOk(targetSdk)) return bad("Target SDK: 1\u2013100, or blank.");
+  if (minSdk > 0 && targetSdk > 0 && minSdk > targetSdk)
+    return bad("Minimum SDK cannot be higher than target SDK.");
   const scheme = intentFilterState.intentScheme.trim();
   if (scheme && (scheme.length > 64
       || !/^[a-zA-Z][a-zA-Z0-9+.-]*$/.test(scheme)))
-    return bad("Invalid scheme: letters, digits, +, -, . only (max 64), or blank.", "");
+    return bad("Invalid scheme: letters, digits, +, -, . only (max 64), or blank.");
   const host = intentFilterState.intentHost.trim();
   if (host) {
     const bare = host.startsWith("*.") ? host.slice(2) : host;
@@ -3650,42 +3646,37 @@ function validateAdvancedOptions() {
       && bare.split(".").every(label =>
         /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label));
     if (!hostOk)
-      return bad("Invalid hostname: example.com or *.example.com, or blank.", "");
+      return bad("Invalid hostname: example.com or *.example.com, or blank.");
   }
-  const entry = $("opt-hex-entry").value.trim();
-  const find = $("opt-hex-find").value.replace(/\s+/g, "");
-  const replace = $("opt-hex-replace").value.replace(/\s+/g, "");
-  if (!entry && !find && !replace) return bad("", "");
-  if (!entry)
-    return bad("Fill entry, find, and replace — or leave all blank.", "opt-hex-entry");
-  if (!find)
-    return bad("Fill find hex — or leave all blank.", "opt-hex-find");
-  if (!replace)
-    return bad("Fill replace hex — or leave all blank.", "opt-hex-replace");
-  if (entry.startsWith("/") || entry.includes("\\")
-      || entry.split("/").includes(".."))
-    return bad("Entry must be an APK path, like classes.dex.", "opt-hex-entry");
-  const hexOk = v => /^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0;
-  if (!hexOk(find))
-    return bad("Find must be even-length hex.", "opt-hex-find");
-  if (!hexOk(replace))
-    return bad("Replace must be even-length hex.", "opt-hex-replace");
-  if (entry.length > 512)
-    return bad("Entry path too long (max 512).", "opt-hex-entry");
-  if (find.length > 8192 || replace.length > 8192)
-    return bad("Hex too long (max 4096 bytes).",
-      find.length > 8192 ? "opt-hex-find" : "opt-hex-replace");
-  if (find.length !== replace.length)
-    return bad("Find/replace must be same length ("
-      + find.length + " vs " + replace.length + " characters).",
-      "opt-hex-replace");
-  return bad("", "");
+  for (const hex of removedUiOptions.hexReplacements) {
+    const entry = (hex.entry || "").trim();
+    const find = (hex.find || "").replace(/\s+/g, "");
+    const replace = (hex.replace || "").replace(/\s+/g, "");
+    if (!entry && !find && !replace) continue;
+    if (!entry || !find || !replace)
+      return bad("Fill entry, find, and replace \u2014 or leave all blank.");
+    if (entry.startsWith("/") || entry.includes("\\")
+        || entry.split("/").includes(".."))
+      return bad("Entry must be an APK path, like classes.dex.");
+    const hexOk = v => /^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0;
+    if (!hexOk(find)) return bad("Find must be even-length hex.");
+    if (!hexOk(replace)) return bad("Replace must be even-length hex.");
+    if (entry.length > 512)
+      return bad("Entry path too long (max 512).");
+    if (find.length > 8192 || replace.length > 8192)
+      return bad("Hex too long (max 4096 bytes).");
+    if (find.length !== replace.length)
+      return bad("Find/replace must be same length ("
+        + find.length + " vs " + replace.length + " characters).");
+  }
+  return bad("");
 }
 function collectHexReplacements() {
-  const entry = $("opt-hex-entry").value.trim();
-  const find = $("opt-hex-find").value.replace(/\s+/g, "").toLowerCase();
-  const replace = $("opt-hex-replace").value.replace(/\s+/g, "").toLowerCase();
-  return entry && find && replace ? [{ entry, find, replace }] : [];
+  return removedUiOptions.hexReplacements
+    .map(h => ({ entry: (h.entry || "").trim(),
+      find: (h.find || "").replace(/\s+/g, "").toLowerCase(),
+      replace: (h.replace || "").replace(/\s+/g, "").toLowerCase() }))
+    .filter(h => h.entry && h.find && h.replace);
 }
 // Vector-only icon note: metadata counts PNG (iconEntryCount), WebP
 // and vector entries separately. Replace repoints the vector resource
@@ -3709,116 +3700,6 @@ function updateVectorWarning() {
     el.textContent = "";
   }
 }
-// --- Settings: learned rules + export/import ---
-function ruleShortLabel(rule) {
-  const preset = rule.preset ? rule.preset[0].toUpperCase() + rule.preset.slice(1) : "Safe";
-  const target = rule.match === "condition" ? "Split apps" : (rule.package || rule.name || "Rule");
-  return target + " · " + preset;
-}
-function renderRules() {
-  const box = $("rules-list");
-  if (!box) return;
-  box.innerHTML = "";
-  const q = ($("rules-search") ? $("rules-search").value : "").trim().toLowerCase();
-  const user = loadUserRules();
-  const bundled = allRules().filter(r => r.source === "bundled");
-  const matchQ = rule => !q || (rule.name + " " + rule.package).toLowerCase().includes(q);
-  const shown = user.filter(matchQ).concat((showBundledRules || q) ? bundled.filter(matchQ) : []);
-  if (!shown.length) box.innerHTML = '<p class="hint">No rules yet.</p>';
-  const frag = document.createDocumentFragment();
-  shown.forEach(rule => {
-    const item = document.createElement("div");
-    item.className = "rule-item";
-    const head = document.createElement("div");
-    head.className = "rule-head";
-    const title = document.createElement("strong");
-    title.textContent = ruleShortLabel(rule);
-    head.appendChild(title);
-    item.appendChild(head);
-    if (rule.source === "user") {
-      const actions = document.createElement("div");
-      actions.className = "rule-actions";
-      const del = document.createElement("button");
-      del.type = "button"; del.className = "danger"; del.textContent = "Delete";
-      del.setAttribute("aria-label", "Delete rule " + ruleShortLabel(rule));
-      del.addEventListener("click", async () => {
-        const choice = await choiceDialog("Delete rule?",
-          "Delete " + ruleShortLabel(rule) + "?",
-          [{ label: "Keep", value: "no" }, { label: "Delete", value: "yes", danger: true }]);
-        if (choice !== "yes") return;
-        saveUserRules(loadUserRules().filter(x => x.id !== rule.id));
-        renderRules();
-        $("rules-status").textContent = "Rule deleted.";
-      });
-      actions.appendChild(del);
-      item.appendChild(actions);
-    }
-    frag.appendChild(item);
-  });
-  box.appendChild(frag);
-}
-$("rules-export").addEventListener("click", async () => {
-  const rules = loadUserRules();
-  if (!rules.length) { toast("No learned rules yet."); return; }
-  try {
-    const result = await withLoading("Exporting rules…", "Pick where to save.", async () => {
-      const payload = JSON.stringify({
-        app: "EchoApp", kind: "compatibility-rules", version: 1,
-        exportedAt: new Date().toISOString(), rules
-      }, null, 2);
-      const r = await bridgeCall("exportTextFile", datedName("echoapp-rules", ".json"), payload);
-      if (!r.ok) { toast(friendlyError(r.error)); return; }
-      $("rules-status").textContent = r.message || "Rules exported.";
-      toast(r.message || "Rules exported.");
-    });
-    if (result && result.skipped) toast("Please wait.");
-  } catch (e) { toast(friendlyError(e)); }
-});
-$("rules-import").addEventListener("click", async () => {
-  try {
-    const result = await withLoading("Importing rules…", "Pick a rules file.", async () => {
-      const r = await bridgeCall("importTextFile");
-      if (!r.ok) { toast(friendlyError(r.error)); return; }
-      let parsed;
-      try { parsed = JSON.parse(r.content || ""); }
-      catch (e) { toast("Invalid JSON file."); return; }
-      const incoming = Array.isArray(parsed) ? parsed
-        : (parsed && parsed.kind === "compatibility-rules" && Array.isArray(parsed.rules)
-          ? parsed.rules : null);
-      if (!incoming) { toast("Not an EchoApp rules file."); return; }
-      if (parsed && Number.isFinite(parsed.version) && parsed.version > 1) {
-        toast("Newer EchoApp file. Cannot import.");
-        return;
-      }
-      if (incoming.length > 1000) { toast("Too many rules."); return; }
-      const rules = loadUserRules();
-      let added = 0, replaced = 0, invalid = 0;
-      incoming.forEach(raw => {
-        const rule = sanitizeRule(raw, "user");
-        if (!rule || rule.match === "condition") { invalid++; return; }
-        const idx = rules.findIndex(x => x.id === rule.id
-          || (x.match === rule.match
-            && x.package.toLowerCase() === rule.package.toLowerCase()));
-        if (idx >= 0) { rules[idx] = rule; replaced++; }
-        else { rules.push(rule); added++; }
-      });
-      let truncated = 0;
-      if (rules.length > 1000) {
-        truncated = rules.length - 1000;
-        rules.length = 1000;
-      }
-      const saved = saveUserRules(rules);
-      renderRules();
-      const summary = "Imported " + added + ", replaced " + replaced
-        + (invalid ? ", skipped " + invalid : "")
-        + (truncated ? ", " + truncated + " over limit" : "") + "."
-        + (saved ? "" : " Warning: not saved (storage full).");
-      $("rules-status").textContent = summary;
-      toast(summary);
-    });
-    if (result && result.skipped) toast("Please wait.");
-  } catch (e) { toast(friendlyError(e)); }
-});
 $("log-save-rule").addEventListener("click", async () => {
   const c = currentLogClone;
   if (!c || !c.originalPackage || !c.options) return;
@@ -3836,13 +3717,6 @@ $("log-save-rule").addEventListener("click", async () => {
     : "Rule not saved. Storage full.");
   if (saved) closeLogModal();
 });
-["opt-hex-entry", "opt-hex-find", "opt-hex-replace", "opt-min-sdk", "opt-target-sdk",
-   "opt-version-code"]
-  .forEach(id => $(id).addEventListener("input", () => {
-    markPresetCustom();
-    $("hex-note").textContent = validateAdvancedOptions().message;
-  }));
-try { renderRules(); } catch (e) { /* init must not stop script */ }
 
 // --- Stage 14: bulk cloning, intent filters, drawables, records ---
 
@@ -4476,7 +4350,7 @@ async function warnFirstDeviceKey() {
 }
 async function preflightCreate() {
   $("create-error").textContent = "";
-  if ($("opt-hide-launcher").checked && $("opt-shortcut-alias").checked) {
+  if (removedUiOptions.hideFromLauncher && removedUiOptions.shortcutAlias) {
     const choice = await choiceDialog("Hide + shortcut alias",
       "Hidden clone may only open from its shortcut. Continue?",
       [{ label: "Go back", value: null },
@@ -4493,7 +4367,7 @@ async function preflightCreate() {
         const choice = await choiceDialog("Low free storage",
           "Needs about " + Math.round(estimate / 1048576)
           + " MB free; about " + Math.round(info.freeBytes / 1048576)
-          + " MB free. Free space or use Slim clone?",
+          + " MB free. Free space first?",
           [{ label: "Go back", value: null },
            { label: "Try anyway", value: "yes", primary: true }]);
         if (choice !== "yes") return false;
@@ -4832,24 +4706,25 @@ function updateOptionsSummary() {
   if (splashImageDataUri) parts.push("replacement splash image");
   if (splashColorRgbValue >= 0) parts.push("splash color");
   if ($("opt-merge-splits").checked) parts.push("merge splits");
-  if ($("opt-slim-clone").checked) parts.push("slim clone");
+  if (removedUiOptions.slimClone) parts.push("slim clone");
   const native = (document.querySelector(
     'input[name="native-hooks"]:checked') || {}).value;
   if (native) parts.push("native libraries: " + native);
-  if ($("opt-version-name").value.trim()) parts.push("version name override");
-  if ($("opt-version-code").value.trim()) parts.push("version code override");
-  if ($("opt-orientation").value !== "-2") parts.push("orientation override");
-  if ($("opt-hide-launcher").checked) parts.push("hidden from launcher");
-  if ($("opt-debuggable").value) parts.push("debuggable " + $("opt-debuggable").value);
+  if (removedUiOptions.versionName.trim()) parts.push("version name override");
+  if (removedUiOptions.versionCode > 0) parts.push("version code override");
+  if (removedUiOptions.orientation !== -2) parts.push("orientation override");
+  if (removedUiOptions.hideFromLauncher) parts.push("hidden from launcher");
+  if (removedUiOptions.debuggable != null)
+    parts.push("debuggable " + removedUiOptions.debuggable);
   Object.entries(manifestToggleState).forEach(([k,v]) => { if (v !== null) parts.push(k + " " + v); });
   if (intentFilterState.removeDeepLinkFilters) parts.push("deep-link filters removed");
   if (intentFilterState.intentScheme.trim()) parts.push("deep-link scheme override");
   if (intentFilterState.intentHost.trim()) parts.push("deep-link host override");
-  if ($("opt-min-sdk").value.trim()) parts.push("min SDK override");
-  if ($("opt-target-sdk").value.trim()) parts.push("target SDK override");
-  if ($("opt-theme-style").value) parts.push("theme style override");
-  if ($("opt-shortcut-alias").checked) parts.push("shortcut alias");
-  if ($("opt-hex-entry").value.trim()) parts.push("hex replacement");
+  if (removedUiOptions.minSdkOverride > 0) parts.push("min SDK override");
+  if (removedUiOptions.targetSdkOverride > 0) parts.push("target SDK override");
+  if (removedUiOptions.themeStyle) parts.push("theme style override");
+  if (removedUiOptions.shortcutAlias) parts.push("shortcut alias");
+  if (collectHexReplacements().length) parts.push("hex replacement");
   if (forceLocaleValue) parts.push("forced locale " + forceLocaleValue);
   el.textContent = parts.length
     ? "Changes: " + parts.join(", ") + "."
@@ -4857,18 +4732,8 @@ function updateOptionsSummary() {
 }
 function resetManualOptionsForPreset() {
   // A preset is a full reset of manual choices, not a partial overlay.
-  $("opt-version-name").value = "";
-  $("opt-version-code").value = "";
+  resetRemovedUiOptions();
   $("opt-merge-splits").checked = false;
-  $("opt-slim-clone").checked = false;
-  $("opt-shortcut-alias").checked = false;
-  $("opt-min-sdk").value = "";
-  $("opt-target-sdk").value = "";
-  $("opt-theme-style").value = "";
-  $("opt-hex-entry").value = "";
-  $("opt-hex-find").value = "";
-  $("opt-hex-replace").value = "";
-  $("hex-note").textContent = "";
   forceLocaleValue = "";
   splashColorRgbValue = -1;
   splashImageDataUri = null;
@@ -4978,7 +4843,6 @@ async function handleBundleExtras(r) {
         count++;
       });
       if (count && saveUserRules(rules.slice(0, 1000))) {
-        renderRules();
         notes.push("Imported " + count + " rule(s).");
       }
     } catch (e) { notes.push("Backup rules could not be read."); }
@@ -5154,15 +5018,6 @@ $("apps-clear-search").addEventListener("click", () => {
   $("app-search").value = "";
   renderApps();
 });
-$("rules-search").addEventListener("input", debounce(renderRules, 150));
-$("rules-bundled-toggle").addEventListener("click", () => {
-  showBundledRules = !showBundledRules;
-  $("rules-bundled-toggle").textContent = showBundledRules
-    ? "Hide bundled rules" : "Show bundled rules";
-  $("rules-bundled-toggle").setAttribute("aria-expanded",
-    showBundledRules ? "true" : "false");
-  renderRules();
-});
 $("pkg-reset-auto").addEventListener("click", () => {
   pkgEdited = false;
   $("pkg-reset-auto").hidden = true;
@@ -5230,7 +5085,6 @@ async function restoreFromMirrors() {
         if (stillWanted && Array.isArray(rules) && rules.length) {
           saveUserRules(rules.map(x => sanitizeRule(x, "user"))
             .filter(Boolean));
-          renderRules();
           toast("Rules restored.");
         }
       }
