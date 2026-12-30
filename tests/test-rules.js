@@ -211,7 +211,8 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
   let bootReceiversOff = true;
   let sourceComponents = [{ type: "receiver", name: ".Boot", boot: true }];
   let sourcePermissions = ["android.permission.CAMERA",
-    "android.permission.INTERNET"];
+    "android.permission.INTERNET",
+    "com.google.android.gms.permission.AD_ID"];
   let sourceColors = [], sourceStrings = [], sourceDrawables = [];
   let sourceMeta = null;
   let stringEditsMap = { app_name: "X" };
@@ -262,6 +263,9 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
   check(st.selectedPermissions.has("android.permission.CAMERA")
       && !st.selectedPermissions.has("android.permission.INTERNET"),
     "applyPreset privacy selects sensitive permissions only");
+  check(st.selectedPermissions.has(
+        "com.google.android.gms.permission.AD_ID"),
+    "applyPreset privacy selects Advertising ID permission");
   check(st.bootReceiversOff
       && st.selectedComponents.has("receiver:.Boot"),
     "applyPreset privacy disables boot receivers");

@@ -1428,6 +1428,13 @@ public final class CloneEngine {
         }
     }
 
+    private static String joinCapped(java.util.Set<String> values) {
+        List<String> list = new ArrayList<>(values);
+        if (list.size() <= 4) return String.join(", ", list);
+        return String.join(", ", list.subList(0, 4))
+                + ", +" + (list.size() - 4) + " more";
+    }
+
     private static void finishResult(CloneOptions opts, Transform transform) {
         CloneOptions.Result result = transform.result;
         boolean iconOpts = opts.hasIconOptions();
@@ -1645,6 +1652,59 @@ public final class CloneEngine {
         }
         result.log.add("Native libraries kept: " + result.nativeLibsKept
                 + ", removed: " + result.nativeLibsRemoved + ".");
+        // 0.27.8 compatibility summary: short, detected facts only.
+        if (result.relativeClassesExpanded > 0) {
+            result.log.add("Relative class names expanded: "
+                    + result.relativeClassesExpanded + ".");
+        }
+        if (result.sharedUserRemoved) {
+            result.log.add("Compatibility: sharedUserId removed.");
+        }
+        if (result.knownSignerCleaned > 0) {
+            result.log.add("Compatibility: knownSigner data cleared.");
+        }
+        if (result.taskAffinityIsolated > 0) {
+            result.log.add("Compatibility: vendor task affinity isolated ("
+                    + result.taskAffinityIsolated + ").");
+        }
+        if (result.duplicateAuthoritiesRemoved > 0
+                || result.duplicatePermissionDeclsRemoved > 0) {
+            result.log.add("Compatibility: duplicate declarations removed ("
+                    + result.duplicateAuthoritiesRemoved + " authority, "
+                    + result.duplicatePermissionDeclsRemoved
+                    + " permission).");
+        }
+        if (!result.vendorAuthoritiesKept.isEmpty()) {
+            result.log.add("Compatibility: vendor authority kept: "
+                    + joinCapped(result.vendorAuthoritiesKept) + ".");
+        }
+        if (!result.vendorPermissionsKept.isEmpty()) {
+            result.log.add("Compatibility: vendor permission kept: "
+                    + joinCapped(result.vendorPermissionsKept) + ".");
+        }
+        if (result.unresolvedIdentityRefs > 0) {
+            result.log.add("Compatibility: "
+                    + result.unresolvedIdentityRefs
+                    + " authority/permission reference(s) kept as-is"
+                    + " (string resource).");
+        }
+        if (result.adIdDeclared) {
+            result.log.add(result.adIdRemoved
+                    ? "Compatibility: Advertising ID permission removed."
+                    : "Compatibility: Advertising ID permission kept.");
+        }
+        if (result.mergedParts > 1) {
+            result.log.add("Compatibility: split parts merged into one APK.");
+        } else if (opts.splitPart) {
+            result.log.add("Compatibility: split part, install with"
+                    + " the base in one session.");
+        }
+        if (result.dexChecksumsFixed > 0) {
+            result.log.add("DEX checksum fixed after hex edit: "
+                    + result.dexChecksumsFixed + ".");
+        }
+        result.log.add("Compatibility: signature and Google checks"
+                + " cannot be bypassed.");
         for (String w : result.warnings) result.log.add("Warning: " + w);
     }
 
@@ -1772,6 +1832,7 @@ public final class CloneEngine {
             if (bytes == null || hexRules.isEmpty()
                     || ZipRebuild.isSignatureFile(name)) return bytes;
             byte[] work = bytes;
+            int appliedBefore = result.hexReplacementsApplied;
             for (Object[] rule : hexRules) {
                 if (!entryPatternMatches((String) rule[0], name)) continue;
                 byte[] find = (byte[]) rule[1];
@@ -1786,7 +1847,59 @@ public final class CloneEngine {
                     from = at + replace.length;
                 }
             }
+            if (work != bytes && isDexEntry(name)) {
+                // 0.27.8: a hex edit inside a DEX invalidates its
+                // header SHA-1/Adler32; recompute both, or revert
+                // the edit when the header is not a valid DEX header
+                // (shipping a corrupt dex would break the clone).
+                if (fixDexChecksum(work)) {
+                    result.dexChecksumsFixed++;
+                } else {
+                    result.hexReplacementsApplied = appliedBefore;
+                    String warning = "Hex changes to " + name
+                            + " were skipped: invalid DEX header.";
+                    if (!result.warnings.contains(warning)) {
+                        result.warnings.add(warning);
+                    }
+                    return bytes;
+                }
+            }
             return work;
+        }
+
+        private static boolean isDexEntry(String name) {
+            String base = name.substring(name.lastIndexOf('/') + 1);
+            return base.matches("classes[0-9]*\\.dex");
+        }
+
+        /**
+         * Recompute DEX header signature (SHA-1 over bytes[32:])
+         * and checksum (Adler32 over bytes[12:]). Returns false
+         * without mutating checksums when the header is invalid.
+         */
+        static boolean fixDexChecksum(byte[] dex) {
+            if (dex == null || dex.length < 112) return false;
+            if (dex[0] != 'd' || dex[1] != 'e' || dex[2] != 'x'
+                    || dex[3] != '\n' || dex[7] != 0) return false;
+            for (int i = 4; i < 7; i++) {
+                if (dex[i] < '0' || dex[i] > '9') return false;
+            }
+            if (Le.i32(dex, 32) != dex.length) return false; // file_size
+            if (Le.i32(dex, 36) != 112) return false;        // header_size
+            if (Le.i32(dex, 40) != 0x12345678) return false; // endian_tag
+            try {
+                java.security.MessageDigest sha1 =
+                        java.security.MessageDigest.getInstance("SHA-1");
+                sha1.update(dex, 32, dex.length - 32);
+                byte[] sig = sha1.digest();
+                System.arraycopy(sig, 0, dex, 12, 20);
+                java.util.zip.Adler32 adler = new java.util.zip.Adler32();
+                adler.update(dex, 12, dex.length - 12);
+                Le.putI32(dex, 8, (int) adler.getValue());
+                return true;
+            } catch (java.security.NoSuchAlgorithmException e) {
+                return false;
+            }
         }
 
         private static int indexOfBytes(byte[] hay, byte[] needle,
@@ -1969,6 +2082,19 @@ public final class CloneEngine {
                     byte[] patched = axml.patch(oldPkg, newPkg, options,
                             splitManifests, result.warnings);
                     result.referenceRewrites += axml.referenceRewrites;
+                    result.relativeClassesExpanded += axml.relativeClassesExpanded;
+                    result.sharedUserRemoved |= axml.sharedUserRemoved;
+                    result.knownSignerCleaned += axml.knownSignerCleaned;
+                    result.taskAffinityIsolated += axml.taskAffinityIsolated;
+                    result.duplicateAuthoritiesRemoved +=
+                            axml.duplicateAuthoritiesRemoved;
+                    result.duplicatePermissionDeclsRemoved +=
+                            axml.duplicatePermissionDeclsRemoved;
+                    result.unresolvedIdentityRefs += axml.unresolvedIdentityRefs;
+                    result.adIdDeclared |= axml.adIdDeclared;
+                    result.adIdRemoved |= axml.adIdRemoved;
+                    result.vendorAuthoritiesKept.addAll(axml.vendorAuthoritiesKept);
+                    result.vendorPermissionsKept.addAll(axml.vendorPermissionsKept);
                     result.intentFiltersRemoved += axml.intentFiltersRemoved;
                     result.sdkOverridesApplied += axml.sdkOverridesApplied;
                     result.themeApplied |= axml.themeApplied;

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.source"
+    android:versionCode="7"
+    android:versionName="1.2.3"
+    android:sharedUserId="com.example.source.shared"
+    android:sharedUserLabel="@string/app_name"
+    android:sharedUserMaxSdkVersion="30">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <permission android:name="com.example.source.permission.SECRET"
+        android:protectionLevel="signature"
+        android:knownCerts="@string/app_name" />
+    <permission android:name="com.example.source.permission.SECRET"
+        android:protectionLevel="normal" />
+    <permission android:name="com.vendor.permission.SYNC"
+        android:protectionLevel="normal" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+    <queries>
+        <provider android:authorities="com.example.source.fileprovider" />
+        <package android:name="com.example.source" />
+    </queries>
+    <instrumentation android:name=".Runner"
+        android:targetPackage="com.example.source" />
+    <application android:name=".App"
+        android:label="@string/app_name"
+        android:backupAgent=".BackupAgent"
+        android:manageSpaceActivity="ManageActivity"
+        android:appComponentFactory="com.vendor.Factory"
+        android:zygotePreloadName=".Preload"
+        android:taskAffinity="com.vendor.task">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:parentActivityName=".Parent"
+            android:taskAffinity=":remote">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.vendor.VendorActivity" android:exported="false" />
+        <activity-alias android:name=".Alias" android:exported="true"
+            android:targetActivity="MainActivity" />
+        <service android:name="SyncService" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:exported="true" />
+        <provider android:name=".Provider"
+            android:authorities="com.example.source.provider;com.vendor.provider;com.example.source.provider"
+            android:exported="false" />
+        <provider android:name=".Provider2"
+            android:authorities="com.example.source.provider"
+            android:exported="false" />
+        <provider android:name=".Provider3"
+            android:authorities="@string/authority"
+            android:exported="false" />
+    </application>
+</manifest>

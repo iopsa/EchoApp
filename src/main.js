@@ -134,29 +134,37 @@ const load = () => {
 // update can warn that the original image will be used instead.
 const MAX_STORED_IMAGE_CHARS = 180000;
 const MAX_STORED_IMAGES_PER_RECORD = 380000;
+// 0.27.8: the picked icon is stored as a lossless 512px PNG (no
+// JPEG recompression, no shrink-to-fit blur), so it gets its own
+// larger cap. A detailed 512px photo PNG is ~550k chars; the cap
+// covers worst-case noise. Quota failure still falls back to the
+// aggressive slim below with a visible stripped-image warning.
+const MAX_ICON_IMAGE_CHARS = 1600000;
 let lastSaveStripped = [];
 function slimRecordForStorage(rec, aggressive) {
   const copy = JSON.parse(JSON.stringify(rec));
   const o = copy.options;
   if (!o || typeof o !== "object") return copy;
   const perImage = aggressive ? 30000 : MAX_STORED_IMAGE_CHARS;
-  const totalCap = aggressive ? 60000 : MAX_STORED_IMAGES_PER_RECORD;
+  const iconCap = aggressive ? 30000 : MAX_ICON_IMAGE_CHARS;
+  const totalCap = aggressive ? 60000
+    : MAX_STORED_IMAGES_PER_RECORD + MAX_ICON_IMAGE_CHARS;
   const stripped = new Set(Array.isArray(o.strippedImages) ? o.strippedImages : []);
   const images = [];
   if (typeof o.replacementIconDataUri === "string" && o.replacementIconDataUri)
-    images.push(["icon", () => o.replacementIconDataUri, v => { o.replacementIconDataUri = v; if (!v) o.usePickedIcon = false; }]);
+    images.push(["icon", () => o.replacementIconDataUri, v => { o.replacementIconDataUri = v; if (!v) o.usePickedIcon = false; }, iconCap]);
   if (typeof o.splashImageDataUri === "string" && o.splashImageDataUri)
-    images.push(["splash image", () => o.splashImageDataUri, v => { o.splashImageDataUri = v; }]);
+    images.push(["splash image", () => o.splashImageDataUri, v => { o.splashImageDataUri = v; }, perImage]);
   if (o.drawableReplacements && typeof o.drawableReplacements === "object")
     Object.keys(o.drawableReplacements).forEach(name => {
       if (typeof o.drawableReplacements[name] === "string" && o.drawableReplacements[name])
         images.push(["drawable " + name, () => o.drawableReplacements[name],
-          v => { if (v) o.drawableReplacements[name] = v; else delete o.drawableReplacements[name]; }]);
+          v => { if (v) o.drawableReplacements[name] = v; else delete o.drawableReplacements[name]; }, perImage]);
     });
   images.sort((a, b) => b[1]().length - a[1]().length); // largest first
   let total = images.reduce((sum, img) => sum + img[1]().length, 0);
-  images.forEach(([label, get, set]) => {
-    if (get().length > perImage || total > totalCap) {
+  images.forEach(([label, get, set, cap]) => {
+    if (get().length > cap || total > totalCap) {
       total -= get().length;
       set("");
       stripped.add(label);
@@ -1792,7 +1800,7 @@ const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
 // Cache hits completed synchronously and loadIcon's isConnected guard
 // discarded the icon, leaving letters. Rows are now appended first.
 // Cache is versioned and failures/invalid URIs are never cached.
-const ICON_CACHE_VERSION = "v2-0.27.7";
+const ICON_CACHE_VERSION = "v2-0.27.8";
 try {
   if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
     iconCacheJs.clear();
@@ -2308,7 +2316,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.7",
+  currentVersion: "0.27.8",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -2782,44 +2790,41 @@ function downscaleDataUri(uri, maxDim) {
   });
 }
 
-// 0.27.7: keep picked photos at 512px. The old PNG-only shrink
-// halved dimensions until the data URI fit storage, turning a
-// detailed photo into a tiny blurry square. Center-crop square,
-// store opaque images as JPEG, keep PNG only for transparency.
+// 0.27.8: resize a picked icon to exactly 512px, losslessly.
+// Center-crop square (no distortion), downscale in halving steps
+// with high-quality smoothing (one coarse step aliases detail;
+// a small intermediate would blur), and always store PNG — the
+// old JPEG storage recompressed photos before they reached the
+// APK. The preview and the clone both use this same 512px PNG.
 function preparePickedIconDataUri(uri) {
   return new Promise(resolve => {
     const img = new Image();
     img.onload = () => {
       try {
         const side = Math.min(img.width, img.height);
-        const draw = dim => {
+        if (!side) { resolve(uri); return; }
+        const drawSquare = (source, sx, sy, sSide, dim) => {
           const canvas = document.createElement("canvas");
           canvas.width = dim; canvas.height = dim;
-          canvas.getContext("2d").drawImage(img,
-            (img.width - side) / 2, (img.height - side) / 2,
-            side, side, 0, 0, dim, dim);
+          const ctx = canvas.getContext("2d");
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(source, sx, sy, sSide, sSide, 0, 0, dim, dim);
           return canvas;
         };
-        const probe = draw(64);
-        const px = probe.getContext("2d").getImageData(0, 0, 64, 64).data;
-        let hasAlpha = false;
-        for (let i = 3; i < px.length; i += 4) {
-          if (px[i] < 250) { hasAlpha = true; break; }
+        // First canvas caps a huge source at 2048px; the bridge
+        // already hands over at most 768px, so this is a guard.
+        let dim = Math.min(side, 2048);
+        let canvas = drawSquare(img,
+          (img.width - side) / 2, (img.height - side) / 2, side, dim);
+        while (dim / 2 >= 512) {
+          dim = Math.round(dim / 2);
+          canvas = drawSquare(canvas, 0, 0, canvas.width, dim);
         }
-        const canvas = draw(512);
-        let out = "";
-        if (hasAlpha) {
-          out = canvas.toDataURL("image/png");
-          if (out.length > MAX_STORED_IMAGE_CHARS) {
-            out = draw(384).toDataURL("image/png");
-          }
-        } else {
-          for (const q of [0.92, 0.85, 0.76, 0.66]) {
-            out = canvas.toDataURL("image/jpeg", q);
-            if (out.length <= MAX_STORED_IMAGE_CHARS) break;
-          }
+        if (dim !== 512) {
+          canvas = drawSquare(canvas, 0, 0, canvas.width, 512);
         }
-        resolve(out || uri);
+        resolve(canvas.toDataURL("image/png") || uri);
       } catch (e) { resolve(uri); }
     };
     img.onerror = () => resolve(uri);
@@ -2891,6 +2896,11 @@ const SENSITIVE_PERMISSIONS = [
   "BODY_SENSORS", "READ_CALENDAR", "WRITE_CALENDAR", "GET_ACCOUNTS",
   "ACCESS_BACKGROUND_LOCATION", "BLUETOOTH_CONNECT", "NEARBY_WIFI_DEVICES"
 ];
+// 0.27.8: Advertising ID permission, exact name only.
+function isSensitivePermission(perm) {
+  return perm === "com.google.android.gms.permission.AD_ID"
+    || SENSITIVE_PERMISSIONS.includes(String(perm).split(".").pop());
+}
 function setNativeHooks(mode) {
   document.querySelectorAll('input[name="native-hooks"]').forEach(el => {
     el.checked = el.value === mode;
@@ -2925,10 +2935,7 @@ function applyPreset(name, silent) {
   } else if (name === "privacy") {
     setNativeHooks("essential");
     sourcePermissions.forEach(perm => {
-      const short = perm.split(".").pop();
-      if (SENSITIVE_PERMISSIONS.includes(short)) {
-        selectedPermissions.add(perm);
-      }
+      if (isSensitivePermission(perm)) selectedPermissions.add(perm);
     });
     bootReceiversOff = true;
     sourceComponents.forEach(c => { if (c.boot) selectedComponents.add(c.type + ":" + c.name); });
@@ -3798,8 +3805,8 @@ function bulkOptions(preset, num, sel) {
   }
   if (preset === "privacy" && !(bulkRule && bulkRule.keepPermissions)
       && !(bulkRule && (bulkRule.removedPermissions || []).length)) {
-    options.removePermissions = (sel.permissions || []).filter(perm =>
-      SENSITIVE_PERMISSIONS.includes(perm.split(".").pop()));
+    options.removePermissions = (sel.permissions || []).filter(
+      isSensitivePermission);
     options.allowBackup = false;
     options.usesCleartextTraffic = false;
     options.debuggable = false;
@@ -3903,7 +3910,9 @@ function sanitizeImportedOptions(o) {
   }
   const imageOk = v => typeof v === "string" && v.startsWith("data:image/")
     && v.length <= MAX_STORED_IMAGE_CHARS;
-  clean.replacementIconDataUri = imageOk(o.replacementIconDataUri) ? o.replacementIconDataUri : "";
+  const iconOk = v => typeof v === "string" && v.startsWith("data:image/")
+    && v.length <= MAX_ICON_IMAGE_CHARS;
+  clean.replacementIconDataUri = iconOk(o.replacementIconDataUri) ? o.replacementIconDataUri : "";
   if (!clean.replacementIconDataUri) clean.usePickedIcon = false;
   clean.splashImageDataUri = imageOk(o.splashImageDataUri) ? o.splashImageDataUri : "";
   clean.drawableReplacements = {};

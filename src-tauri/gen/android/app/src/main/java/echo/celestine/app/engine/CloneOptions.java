@@ -238,6 +238,11 @@ public final class CloneOptions {
     /** True when a uses-permission name is sensitive (privacy preset). */
     static boolean isSensitivePermission(String permission) {
         if (permission == null) return false;
+        // 0.27.8: Advertising ID permission (exact name only; a
+        // vendor *.AD_ID permission is not the Google one).
+        if ("com.google.android.gms.permission.AD_ID".equals(permission)) {
+            return true;
+        }
         int dot = permission.lastIndexOf('.');
         String shortName = dot >= 0 ? permission.substring(dot + 1) : permission;
         return SENSITIVE_PERMISSIONS.contains(shortName);
@@ -521,6 +526,22 @@ public final class CloneOptions {
         /** Stage 22: icon entry names processed / skipped, for the log. */
         public final List<String> iconProcessedNames = new ArrayList<>();
         public final List<String> iconSkippedNames = new ArrayList<>();
+        /** 0.27.8 manifest-identity diagnostics. */
+        public int relativeClassesExpanded;
+        public boolean sharedUserRemoved;
+        public int knownSignerCleaned;
+        public int taskAffinityIsolated;
+        public int duplicateAuthoritiesRemoved;
+        public int duplicatePermissionDeclsRemoved;
+        public int unresolvedIdentityRefs;
+        public boolean adIdDeclared;
+        public boolean adIdRemoved;
+        public final java.util.Set<String> vendorAuthoritiesKept =
+                new java.util.TreeSet<>();
+        public final java.util.Set<String> vendorPermissionsKept =
+                new java.util.TreeSet<>();
+        /** DEX headers re-checksummed after manual hex edits. */
+        public int dexChecksumsFixed;
         public final List<String> warnings = new ArrayList<>();
         /** Plain-English creation log lines (capped by the UI). */
         public final List<String> log = new ArrayList<>();

@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.7")
+      && html.includes("Current version: 0.27.8")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
@@ -267,7 +267,7 @@ check(kt.includes("setSupportZoom(false)")
       && js.includes("Append BEFORE loading")
       && !js.includes("if (!box.isConnected) return; // list was re-rendered meanwhile"),
     "cached icons applied after rows appended, not discarded detached");
-  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.7"')
+  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.8"')
       && js.includes("echoapp-icon-cache-version")
       && js.includes("function cacheIcon")
       && js.includes("validIconUri"),
@@ -289,9 +289,17 @@ check(kt.includes("setSupportZoom(false)")
       && png.includes("static Image resizeCover"),
     "custom icon bypasses adaptive inset/background, full-bleed cover");
   check(js.includes("preparePickedIconDataUri")
-      && js.includes('toDataURL("image/jpeg", q)')
+      && !js.includes('toDataURL("image/jpeg"')
+      && js.includes("MAX_ICON_IMAGE_CHARS")
+      && js.includes('imageSmoothingQuality = "high"')
       && bridge4.includes("normalizeReplacementIcon")
-      && bridge4.includes("int max = 768"),
-    "picked photo stays 512px JPEG in storage, normalized to PNG");
+      && bridge4.includes("decodeIconSquare(bytes, 768, false)")
+      && bridge4.includes("decodeIconSquare(bytes, 512, true)")
+      && bridge4.includes("scaleBitmapStepwise")
+      && bridge4.includes("ExifInterface.TAG_ORIENTATION"),
+    "picked icon: lossless 512px PNG, stepwise resize, EXIF applied");
+  check(png.includes("resizeOnce")
+      && png.includes("stepwise halving"),
+    "engine resize downscales in halving steps");
 }
 console.log("DEVICE FEEDBACK TESTS PASSED (" + n + " checks)");

@@ -65,3 +65,31 @@ for name in icon-inset icon-gradient icon-alias; do
     --manifest "sample-$name/AndroidManifest.xml" "$name-compiled/res.zip"
 done
 echo "icon-form fixtures rebuilt"
+
+# Stage 32 (0.27.8): manifest-identity fixture + DEX hex fixtures.
+rm -rf identity-compiled && mkdir identity-compiled
+$AAPT2 compile --dir sample-identity/res -o identity-compiled/res.zip
+$AAPT2 link -o sample-identity-unsigned.apk -I "$ANDROID_JAR" \
+  --manifest sample-identity/AndroidManifest.xml identity-compiled/res.zip
+python3 - << 'PY3'
+import struct, zipfile, hashlib, zlib
+def make_dex(valid=True):
+    data = bytearray(256)
+    data[0:8] = b"dex\n035\x00" if valid else b"notadex\x00"
+    struct.pack_into("<I", data, 32, len(data))   # file_size
+    struct.pack_into("<I", data, 36, 112)          # header_size
+    struct.pack_into("<I", data, 40, 0x12345678)   # endian_tag
+    data[112:116] = bytes.fromhex("deadbeef")
+    if valid:
+        data[12:32] = hashlib.sha1(bytes(data[32:])).digest()
+        struct.pack_into("<I", data, 8, zlib.adler32(bytes(data[12:])))
+    return bytes(data)
+with zipfile.ZipFile("sample-identity-unsigned.apk", "a",
+                     zipfile.ZIP_STORED) as z:
+    existing = set(z.namelist())
+    for name, data in {"classes.dex": make_dex(True),
+                       "classes2.dex": make_dex(False)}.items():
+        if name not in existing:
+            z.writestr(name, data)
+print("identity fixture rebuilt")
+PY3

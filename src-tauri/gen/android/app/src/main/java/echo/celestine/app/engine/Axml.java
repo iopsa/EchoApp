@@ -44,11 +44,63 @@ final class Axml {
 
     private final byte[] data;
     private final int poolOff;
-    private final StringPool pool;
+    final StringPool pool;
+    /** Resource map: attribute-name string index -> android attr id. */
+    private final Map<Integer, Integer> attrResIdByNameIdx = new HashMap<>();
+
+    /**
+     * Known android attribute ids (verified against android-35
+     * android.jar R$attr), for manifests whose attribute names are
+     * stripped/obfuscated but whose resource map still identifies
+     * them. Only attributes this engine reads or writes are listed.
+     */
+    private static final Map<String, Integer> ATTR_ID_BY_NAME = new HashMap<>();
+    private static final Map<Integer, String> ATTR_NAME_BY_ID = new HashMap<>();
+    static {
+        Object[][] ids = {
+            {"theme", 0x01010000}, {"label", 0x01010001},
+            {"icon", 0x01010002}, {"name", 0x01010003},
+            {"manageSpaceActivity", 0x01010004},
+            {"permission", 0x01010006}, {"readPermission", 0x01010007},
+            {"writePermission", 0x01010008},
+            {"protectionLevel", 0x01010009},
+            {"permissionGroup", 0x0101000a},
+            {"sharedUserId", 0x0101000b}, {"enabled", 0x0101000e},
+            {"debuggable", 0x0101000f}, {"exported", 0x01010010},
+            {"taskAffinity", 0x01010012},
+            {"excludeFromRecents", 0x01010017},
+            {"authorities", 0x01010018},
+            {"screenOrientation", 0x0101001e},
+            {"mimeType", 0x01010026}, {"scheme", 0x01010027},
+            {"host", 0x01010028}, {"value", 0x01010088},
+            {"resource", 0x01010089}, {"minSdkVersion", 0x0101020c},
+            {"targetActivity", 0x01010202},
+            {"sharedUserLabel", 0x01010261},
+            {"targetSdkVersion", 0x01010270},
+            {"backupAgent", 0x0101027f}, {"allowBackup", 0x01010280},
+            {"versionCode", 0x0101021b}, {"versionName", 0x0101021c},
+            {"parentActivityName", 0x010103a7},
+            {"hardwareAccelerated", 0x010102d3},
+            {"largeHeap", 0x0101035a}, {"supportsRtl", 0x010103af},
+            {"extractNativeLibs", 0x010104ea},
+            {"usesCleartextTraffic", 0x010104ec},
+            {"resizeableActivity", 0x010104f6},
+            {"roundIcon", 0x0101052c},
+            {"versionCodeMajor", 0x0101054e},
+            {"appComponentFactory", 0x0101057a},
+            {"zygotePreloadName", 0x0101059d},
+            {"knownCerts", 0x0101062a},
+            {"sharedUserMaxSdkVersion", 0x0101064d},
+        };
+        for (Object[] e : ids) {
+            ATTR_ID_BY_NAME.put((String) e[0], (Integer) e[1]);
+            ATTR_NAME_BY_ID.put((Integer) e[1], (String) e[0]);
+        }
+    }
     /** All top-level chunks: [offset, size, type]. */
     private final List<int[]> chunks = new ArrayList<>();
     /** Start elements: chunk index into chunks. */
-    private final List<Integer> startElements = new ArrayList<>();
+    final List<Integer> startElements = new ArrayList<>();
     /** Precomputed start-chunk -> matching end-chunk (one pass). */
     private final Map<Integer, Integer> matchingEnds = new HashMap<>();
 
@@ -95,6 +147,17 @@ final class Axml {
                 matchingEnds.put(openStack.pop(), i);
             }
         }
+        for (int[] chunk : chunks) {
+            if (chunk[2] != 0x0180) continue;
+            int headerSize = Le.u16(data, chunk[0] + 2);
+            if (headerSize < 8 || headerSize > chunk[1]
+                    || ((chunk[1] - headerSize) & 3) != 0) continue;
+            int count = (chunk[1] - headerSize) / 4;
+            for (int i = 0; i < count; i++) {
+                int resId = Le.i32(data, chunk[0] + headerSize + i * 4);
+                if (resId != 0) attrResIdByNameIdx.putIfAbsent(i, resId);
+            }
+        }
         if (found == null) throw new IllegalArgumentException("manifest string pool not found");
         this.poolOff = foundPool;
         this.pool = found;
@@ -112,6 +175,23 @@ final class Axml {
     boolean themeApplied;
     /** Stage 23: 1 when the EchoShortcut activity-alias was added. */
     int shortcutAliasAdded;
+    /** 0.27.8 manifest-identity diagnostics for the clone Log. */
+    int relativeClassesExpanded;
+    boolean sharedUserRemoved;
+    int knownSignerCleaned;
+    int taskAffinityIsolated;
+    int duplicateAuthoritiesRemoved;
+    int duplicatePermissionDeclsRemoved;
+    int unresolvedIdentityRefs;
+    boolean adIdDeclared;
+    boolean adIdRemoved;
+    final java.util.Set<String> vendorAuthoritiesKept =
+            new java.util.TreeSet<>();
+    final java.util.Set<String> vendorPermissionsKept =
+            new java.util.TreeSet<>();
+    /** Final authorities / permission declarations already present. */
+    final Set<String> seenAuthorities = new HashSet<>();
+    final Set<String> seenPermissionDecls = new HashSet<>();
 
     /**
      * Stage 23 theme styles -> android.R.style ids, verified
@@ -228,10 +308,14 @@ final class Axml {
     /** [attrOffset, originalValue, rawValueIdx, dataType] per force attr. */
     private List<Object[]> captureForceAttrs() {
         List<Object[]> out = new ArrayList<>();
+        Map<Integer, String[]> parents = parentInfo();
         for (int ci : startElements) {
+            // <queries> describes OTHER apps: its provider
+            // authorities/actions must keep pointing at them.
+            if ("1".equals(parents.get(ci)[1])) continue;
             String element = elementName(ci);
             for (int[] at : attributes(ci)) {
-                if (!isForceRenameAttr(element, str(at[2]))) continue;
+                if (!isForceRenameAttr(element, canonicalAttrName(at))) continue;
                 String value = attrValue(at);
                 if (value != null) {
                     out.add(new Object[]{at[0], value, at[3], at[4]});
@@ -265,18 +349,120 @@ final class Axml {
         return changed;
     }
 
+    /**
+     * Canonical attribute name. When the name string is stripped or
+     * obfuscated, the resource map still identifies android
+     * attributes by id; that id is authoritative for android
+     * namespace attributes (it is what Android itself resolves).
+     */
+    String canonicalAttrName(int[] at) {
+        String name = str(at[2]);
+        int ns = at[1];
+        if (ns < 0 || ANDROID_NS.equals(str(ns))) {
+            Integer id = attrResIdByNameIdx.get(at[2]);
+            if (id != null) {
+                String canon = ATTR_NAME_BY_ID.get(id);
+                if (canon != null) return canon;
+            }
+        }
+        return name;
+    }
+
     /** Attribute name match, android-namespace aware. */
     private boolean attrIs(int[] at, String name) {
-        if (!name.equals(str(at[2]))) return false;
+        if (!name.equals(canonicalAttrName(at))) return false;
         int ns = at[1];
         return ns < 0 || ANDROID_NS.equals(str(ns));
     }
 
-    private String str(int idx) {
+    /** Chunk index -> [parent element, "1" when inside <queries>]. */
+    private Map<Integer, String[]> parentInfo() {
+        Map<Integer, String[]> out = new HashMap<>();
+        java.util.Deque<String> stack = new java.util.ArrayDeque<>();
+        for (int i = 0; i < chunks.size(); i++) {
+            int type = chunks.get(i)[2];
+            if (type == 0x0102) {
+                String parent = stack.peek();
+                boolean inQueries = stack.contains("queries");
+                out.put(i, new String[]{parent, inQueries ? "1" : "0"});
+                String name = elementName(i);
+                stack.push(name == null ? "" : name);
+            } else if (type == 0x0103 && !stack.isEmpty()) {
+                stack.pop();
+            }
+        }
+        return out;
+    }
+
+    private static boolean isClassElement(String element) {
+        return "application".equals(element) || "activity".equals(element)
+                || "activity-alias".equals(element)
+                || "service".equals(element) || "receiver".equals(element)
+                || "provider".equals(element)
+                || "instrumentation".equals(element);
+    }
+
+    /** Attributes whose value is a class name in the original dex. */
+    private static boolean isClassAttr(String element, String attr) {
+        if (attr == null) return false;
+        if ("name".equals(attr)) return isClassElement(element);
+        return "backupAgent".equals(attr)
+                || "manageSpaceActivity".equals(attr)
+                || "appComponentFactory".equals(attr)
+                || "zygotePreloadName".equals(attr)
+                || "parentActivityName".equals(attr)
+                || "targetActivity".equals(attr);
+    }
+
+    /**
+     * Expand a relative class name against the ORIGINAL package:
+     * ".MainActivity" and bare "MainActivity" live in the original
+     * dex, so after the manifest package changes they must be fully
+     * qualified with the original package or Android resolves them
+     * against the clone package, where no such class exists.
+     * Fully-qualified vendor classes are returned unchanged.
+     */
+    static String expandClassName(String value, String oldPkg) {
+        if (value == null || value.isEmpty() || oldPkg == null) return value;
+        if (value.startsWith(".")) return oldPkg + value;
+        if (value.indexOf('.') < 0 && value.matches("[A-Za-z_$][A-Za-z0-9_$]*")) {
+            return oldPkg + "." + value;
+        }
+        return value;
+    }
+
+    /** Final taskAffinity: vendor affinities are isolated per clone. */
+    private static String isolateTaskAffinity(String value, String oldPkg,
+                                              String newPkg, int[] count) {
+        if (value == null || value.isEmpty() || value.startsWith(":")) {
+            return value;
+        }
+        String renamed = StringPool.rewriteReferenceForce(
+                value, oldPkg, newPkg, new int[1]);
+        if (!renamed.equals(value)) return renamed;
+        if (value.equals(newPkg) || value.startsWith(newPkg + ".")) {
+            return value;
+        }
+        if (count != null) count[0]++;
+        return newPkg + "." + value;
+    }
+
+    private static boolean isVendorIdentifier(String value, String oldPkg,
+                                              String newPkg) {
+        return value != null && !value.isEmpty()
+                && !value.equals(oldPkg) && !value.startsWith(oldPkg + ".")
+                && !value.equals(newPkg) && !value.startsWith(newPkg + ".");
+    }
+
+    private void noteVendor(java.util.Set<String> set, String value) {
+        if (set.size() < 32) set.add(value);
+    }
+
+    String str(int idx) {
         return (idx >= 0 && idx < pool.strings.size()) ? pool.strings.get(idx) : null;
     }
 
-    private String elementName(int chunkIdx) {
+    String elementName(int chunkIdx) {
         int[] chunk = chunks.get(chunkIdx);
         if (chunk[1] < 24) {
             throw new IllegalArgumentException("malformed AXML element chunk");
@@ -285,7 +471,7 @@ final class Axml {
     }
 
     /** Attributes of a start element: [attrOff, nsIdx, nameIdx, rawValueIdx, dataType, data]. */
-    private List<int[]> attributes(int chunkIdx) {
+    List<int[]> attributes(int chunkIdx) {
         int[] chunk = chunks.get(chunkIdx);
         int chunkOff = chunk[0];
         if (chunk[1] < 36) {
@@ -308,7 +494,7 @@ final class Axml {
         return out;
     }
 
-    private String attrValue(int[] at) {
+    String attrValue(int[] at) {
         if (at[3] >= 0) return str(at[3]);
         if (at[4] == 0x03) return str(at[5]);
         return null;
@@ -414,7 +600,7 @@ final class Axml {
                     if ("data".equals(name)) {
                         StringBuilder sb = new StringBuilder();
                         for (int[] at : attributes(i)) {
-                            String an = str(at[2]);
+                            String an = canonicalAttrName(at);
                             String v = attrValue(at);
                             if (v == null) continue;
                             if ("scheme".equals(an) || "host".equals(an)
@@ -536,7 +722,7 @@ final class Axml {
                 boolean seenVersionCodeMajor = false;
                 boolean badVersion = false;
                 for (int[] at : attributes(ci)) {
-                    String an = str(at[2]);
+                    String an = canonicalAttrName(at);
                     if ("package".equals(an) && at[1] < 0) {
                         m.packageName = attrValue(at);
                     } else if ("versionCode".equals(an) && attrIs(at, an)) {
@@ -680,6 +866,140 @@ final class Axml {
             }
         }
 
+        // 0.27.8 manifest identity (captured BEFORE renaming, in
+        // original-package terms): relative class names expand to
+        // the original package, <queries> values are preserved
+        // verbatim, vendor taskAffinity is isolated, sharedUserId /
+        // knownSigner data is removed, and duplicate authorities /
+        // permission declarations created by renaming are dropped.
+        // preserveAttrs entries are repointed AFTER the deep pool
+        // rename + force rename, so their final values win over any
+        // shared pool string that was renamed for other contexts.
+        List<Object[]> preserveAttrs = new ArrayList<>();
+        Set<Integer> identityDropChunks = new HashSet<>();
+        Map<Integer, Set<String>> identityRemoveAttrs = new HashMap<>();
+        {
+            Map<Integer, String[]> parents = parentInfo();
+            List<Object[]> authorityAttrs = new ArrayList<>();
+            for (int ci : startElements) {
+                String element = elementName(ci);
+                boolean inQueries = "1".equals(parents.get(ci)[1]);
+                String declName = null;
+                for (int[] at : attributes(ci)) {
+                    String an = canonicalAttrName(at);
+                    String v = attrValue(at);
+                    if (inQueries) {
+                        if (v != null) {
+                            preserveAttrs.add(new Object[]{at[0], v, at[3], at[4]});
+                        }
+                        continue;
+                    }
+                    if ("manifest".equals(element)
+                            && ("sharedUserId".equals(an)
+                                || "sharedUserLabel".equals(an)
+                                || "sharedUserMaxSdkVersion".equals(an))) {
+                        identityRemoveAttrs
+                                .computeIfAbsent(ci, k -> new HashSet<>())
+                                .add(an);
+                        sharedUserRemoved = true;
+                    } else if (("permission".equals(element)
+                            || "permission-group".equals(element)
+                            || "permission-tree".equals(element))
+                            && ("knownCerts".equals(an)
+                                || "knownSigner".equals(an))) {
+                        identityRemoveAttrs
+                                .computeIfAbsent(ci, k -> new HashSet<>())
+                                .add(an);
+                        knownSignerCleaned++;
+                    }
+                    if (v == null) {
+                        // Authority/permission via @string/... cannot
+                        // be resolved here (no resources.arsc in this
+                        // layer, config variants); count it so the
+                        // Log says it was kept as-is instead of
+                        // silently pretending it was renamed.
+                        if (at[4] == 0x01
+                                && (("provider".equals(element)
+                                        && "authorities".equals(an))
+                                    || (("permission".equals(element)
+                                            || isPermissionElement(element))
+                                        && "name".equals(an)))) {
+                            unresolvedIdentityRefs++;
+                        }
+                        continue;
+                    }
+                    if (isClassAttr(element, an)) {
+                        String expanded = expandClassName(v, oldPkg);
+                        if (!expanded.equals(v)) relativeClassesExpanded++;
+                        preserveAttrs.add(new Object[]{at[0], expanded, at[3], at[4]});
+                    } else if ("taskAffinity".equals(an)) {
+                        int[] iso = new int[1];
+                        String fin = isolateTaskAffinity(v, oldPkg, newPkg, iso);
+                        taskAffinityIsolated += iso[0];
+                        preserveAttrs.add(new Object[]{at[0], fin, at[3], at[4]});
+                    } else if ("provider".equals(element)
+                            && "authorities".equals(an)) {
+                        authorityAttrs.add(new Object[]{ci, at, v});
+                    }
+                    if ("name".equals(an)
+                            && ("permission".equals(element)
+                                || "permission-group".equals(element)
+                                || "permission-tree".equals(element))) {
+                        declName = v;
+                    }
+                    if (isPermissionElement(element) && "name".equals(an)
+                            && "com.google.android.gms.permission.AD_ID"
+                                    .equals(v)) {
+                        adIdDeclared = true;
+                        if (permissionRemoved(opts, v)) adIdRemoved = true;
+                    }
+                }
+                if (declName != null && !inQueries) {
+                    String renamed = StringPool.rewriteReferenceForce(
+                            declName, oldPkg, newPkg, new int[1]);
+                    if (!seenPermissionDecls.add(renamed)) {
+                        duplicatePermissionDeclsRemoved++;
+                        identityDropChunks.add(ci);
+                        int end = matchingEnd(ci);
+                        if (end >= 0) identityDropChunks.add(end);
+                    } else if (isVendorIdentifier(declName, oldPkg, newPkg)) {
+                        noteVendor(vendorPermissionsKept, declName);
+                    }
+                }
+            }
+            for (Object[] entry : authorityAttrs) {
+                int ci = (Integer) entry[0];
+                int[] at = (int[]) entry[1];
+                String v = (String) entry[2];
+                List<String> kept = new ArrayList<>();
+                for (String part : v.split(";")) {
+                    String auth = part.trim();
+                    if (auth.isEmpty()) continue;
+                    String renamed = StringPool.rewriteReferenceForce(
+                            auth, oldPkg, newPkg, new int[1]);
+                    if (!seenAuthorities.add(renamed)) {
+                        duplicateAuthoritiesRemoved++;
+                        continue;
+                    }
+                    kept.add(renamed);
+                    if (isVendorIdentifier(auth, oldPkg, newPkg)) {
+                        noteVendor(vendorAuthoritiesKept, auth);
+                    }
+                }
+                if (kept.isEmpty()) {
+                    // Every authority duplicated an earlier provider;
+                    // keeping this provider would fail installation
+                    // with a conflicting-provider error.
+                    identityDropChunks.add(ci);
+                    int end = matchingEnd(ci);
+                    if (end >= 0) identityDropChunks.add(end);
+                } else {
+                    preserveAttrs.add(new Object[]{at[0],
+                            String.join(";", kept), at[3], at[4]});
+                }
+            }
+        }
+
         // Base element signatures captured BEFORE renaming, so split
         // elements can be compared variant-for-variant in original
         // package terms during transplant (stage 17, S-4).
@@ -689,9 +1009,21 @@ final class Axml {
         }
         referenceRewrites = pool.renamePackageDeep(oldPkg, newPkg);
         referenceRewrites += applyForceAttrs(forceAttrs, oldPkg, newPkg);
+        // Identity-preserved attributes (expanded class names,
+        // <queries> values, isolated taskAffinity, deduped
+        // authorities) win over the renames above.
+        for (Object[] f : preserveAttrs) {
+            int attrOff = (Integer) f[0];
+            int idx = pool.indexOf((String) f[1]);
+            if ((Integer) f[2] >= 0) Le.putI32(data, attrOff + 8, idx);
+            if ((Integer) f[3] == 0x03) Le.putI32(data, attrOff + 16, idx);
+        }
 
         // Decide which chunks to drop (permission elements, launcher category).
         boolean[] dropChunks = new boolean[chunks.size()];
+        for (int ci : identityDropChunks) {
+            if (ci >= 0 && ci < dropChunks.length) dropChunks[ci] = true;
+        }
         for (int ci : preDropPermissions) {
             dropChunks[ci] = true;
             int end = matchingEnd(ci);
@@ -965,15 +1297,19 @@ final class Axml {
             if (dropChunks[ci]) continue;
             String name = elementName(ci);
             List<int[]> edits = new ArrayList<>();
+            Set<String> identityRemove = identityRemoveAttrs.get(ci);
+            if (identityRemove != null) {
+                removeAttrs.put(ci, new HashSet<>(identityRemove));
+            }
             if ("manifest".equals(name)) {
                 if (opts.mergeSplits) {
-                    Set<String> remove = new HashSet<>();
+                    Set<String> remove = removeAttrs.computeIfAbsent(
+                            ci, k -> new HashSet<>());
                     remove.add("split");
                     remove.add("isSplitRequired");
                     remove.add("requiredSplitTypes");
                     remove.add("splitTypes");
                     remove.add("splitName");
-                    removeAttrs.put(ci, remove);
                 }
                 if (opts.versionCodeLong >= 0) {
                     edits.add(new int[]{pool.indexOf("versionCode"), 0x10,
@@ -1291,16 +1627,19 @@ final class Axml {
                     boolean[] dropInSubtree =
                             new boolean[split.chunks.size()];
                     Map<Integer, List<int[]>> editsByChunk = new HashMap<>();
+                    Map<Integer, String> authorityFinal = new HashMap<>();
+                    Map<Integer, Set<String>> removeByChunk = new HashMap<>();
                     collectTransplantOptions(split, i, end, element, opts,
                             oldPkg, newPkg, splitComponentByChunk,
                             splitFilterByChunk, dropInSubtree,
-                            editsByChunk);
+                            editsByChunk, authorityFinal, removeByChunk);
                     byte[] subtree;
                     try {
                         subtree = split.remapSubtree(i, end,
                                 this, oldPkg, newPkg,
                                 splitResIds, attrResIds,
-                                dropInSubtree, editsByChunk);
+                                dropInSubtree, editsByChunk,
+                                authorityFinal, removeByChunk);
                     } catch (CloneEngine.MergeFailedException e) {
                         throw e;
                     } catch (Exception e) {
@@ -1358,7 +1697,108 @@ final class Axml {
                                           Map<Integer, Object[]> componentByChunk,
                                           Map<Integer, Object[]> filterByChunk,
                                           boolean[] dropInSubtree,
-                                          Map<Integer, List<int[]>> editsByChunk) {
+                                          Map<Integer, List<int[]>> editsByChunk,
+                                          Map<Integer, String> authorityFinal,
+                                          Map<Integer, Set<String>> removeByChunk) {
+        // 0.27.8 identity rules for transplanted split elements,
+        // sharing the base manifest's seen-authority/permission sets
+        // so duplicates across base+split are dropped, not shipped.
+        {
+            java.util.Deque<String> idStack = new java.util.ArrayDeque<>();
+            for (int i = from; i <= to; i++) {
+                int type = split.chunks.get(i)[2];
+                if (type == 0x0103) {
+                    if (!idStack.isEmpty()) idStack.pop();
+                    continue;
+                }
+                if (type != 0x0102) continue;
+                String el = split.elementName(i);
+                boolean inQueries = idStack.contains("queries");
+                String declName = null;
+                for (int[] at : split.attributes(i)) {
+                    String an = split.canonicalAttrName(at);
+                    String v = split.attrValue(at);
+                    if (!inQueries && ("permission".equals(el)
+                            || "permission-group".equals(el)
+                            || "permission-tree".equals(el))
+                            && ("knownCerts".equals(an)
+                                || "knownSigner".equals(an))) {
+                        removeByChunk.computeIfAbsent(i, k -> new HashSet<>())
+                                .add(an);
+                        knownSignerCleaned++;
+                    }
+                    if (v == null) {
+                        if (!inQueries && at[4] == 0x01
+                                && (("provider".equals(el)
+                                        && "authorities".equals(an))
+                                    || (("permission".equals(el)
+                                            || isPermissionElement(el))
+                                        && "name".equals(an)))) {
+                            unresolvedIdentityRefs++;
+                        }
+                        continue;
+                    }
+                    if (!inQueries && "name".equals(an)
+                            && ("permission".equals(el)
+                                || "permission-group".equals(el)
+                                || "permission-tree".equals(el))) {
+                        declName = v;
+                    }
+                    if (!inQueries && isPermissionElement(el)
+                            && "name".equals(an)
+                            && "com.google.android.gms.permission.AD_ID"
+                                    .equals(v)) {
+                        adIdDeclared = true;
+                        if (permissionRemoved(opts, v)) adIdRemoved = true;
+                    }
+                    if (!inQueries && "provider".equals(el)
+                            && "authorities".equals(an)) {
+                        List<String> kept = new ArrayList<>();
+                        for (String part : v.split(";")) {
+                            String auth = part.trim();
+                            if (auth.isEmpty()) continue;
+                            String renamed =
+                                    StringPool.rewriteReferenceForce(
+                                            auth, oldPkg, newPkg, new int[1]);
+                            if (!seenAuthorities.add(renamed)) {
+                                duplicateAuthoritiesRemoved++;
+                                continue;
+                            }
+                            kept.add(renamed);
+                            if (isVendorIdentifier(auth, oldPkg, newPkg)) {
+                                noteVendor(vendorAuthoritiesKept, auth);
+                            }
+                        }
+                        if (kept.isEmpty()) {
+                            int end = split.matchingEnd(i);
+                            int last = end >= 0 ? end : i;
+                            for (int k = i; k <= last
+                                    && k < dropInSubtree.length; k++) {
+                                dropInSubtree[k] = true;
+                            }
+                        } else {
+                            authorityFinal.put(i, String.join(";", kept));
+                        }
+                    }
+                }
+                if (declName != null && !inQueries) {
+                    String renamed = StringPool.rewriteReferenceForce(
+                            declName, oldPkg, newPkg, new int[1]);
+                    if (!seenPermissionDecls.add(renamed)) {
+                        duplicatePermissionDeclsRemoved++;
+                        int end = split.matchingEnd(i);
+                        int last = end >= 0 ? end : i;
+                        for (int k = i; k <= last
+                                && k < dropInSubtree.length; k++) {
+                            dropInSubtree[k] = true;
+                        }
+                    } else if (isVendorIdentifier(declName, oldPkg, newPkg)) {
+                        noteVendor(vendorPermissionsKept, declName);
+                    }
+                }
+                idStack.push(el == null ? "" : el);
+            }
+        }
         List<int[]> rootEdits = new ArrayList<>();
         if ("activity".equals(element) || "activity-alias".equals(element)) {
             if (opts.orientation != -2) {
@@ -1619,40 +2059,93 @@ final class Axml {
                                 Map<Integer, Integer> splitResIds,
                                 Map<Integer, Integer> baseAttrResIds,
                                 boolean[] dropInSubtree,
-                                Map<Integer, List<int[]>> editsByChunk)
+                                Map<Integer, List<int[]>> editsByChunk,
+                                Map<Integer, String> authorityFinal,
+                                Map<Integer, Set<String>> removeByChunk)
             throws CloneEngine.MergeFailedException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int androidNsIdx = base.pool.indexOf(ANDROID_NS);
+        java.util.Deque<String> stack = new java.util.ArrayDeque<>();
         for (int i = from; i <= to; i++) {
-            if (i < dropInSubtree.length && dropInSubtree[i]) continue;
             int[] chunk = chunks.get(i);
             int type = chunk[2];
+            boolean inQueries = stack.contains("queries");
+            String stackElement = type == 0x0102 ? elementName(i) : null;
+            if (type == 0x0102) {
+                stack.push(stackElement == null ? "" : stackElement);
+            } else if (type == 0x0103 && !stack.isEmpty()) {
+                stack.pop();
+            }
+            if (i < dropInSubtree.length && dropInSubtree[i]) continue;
             if (type == 0x0100 || type == 0x0101) continue; // ns decl
             byte[] copy = new byte[chunk[1]];
             System.arraycopy(data, chunk[0], copy, 0, chunk[1]);
             if (type == 0x0102) {
-                String element = elementName(i);
+                String element = stackElement;
                 remapStringField(copy, 16, base, null, oldPkg, newPkg, false);
                 remapStringField(copy, 20, base, null, oldPkg, newPkg, false);
                 for (int[] at : attributes(i)) {
                     int rel = at[0] - chunk[0];
-                    String attrName = str(at[2]);
+                    String attrName = canonicalAttrName(at);
                     remapStringField(copy, rel, base, null, oldPkg, newPkg, false);
-                    int baseNameIdx = remapStringField(copy, rel + 4, base,
-                            null, oldPkg, newPkg, false);
+                    int baseNameIdx;
+                    if (attrName != null && !attrName.equals(str(at[2]))) {
+                        // Stripped/obfuscated name identified by
+                        // resource id: intern the canonical name.
+                        baseNameIdx = base.pool.indexOf(attrName);
+                        Le.putI32(copy, rel + 4, baseNameIdx);
+                    } else {
+                        baseNameIdx = remapStringField(copy, rel + 4, base,
+                                null, oldPkg, newPkg, false);
+                    }
                     Integer resId = splitResIds.get(at[2]);
                     if (resId != null && baseNameIdx >= 0) {
                         baseAttrResIds.putIfAbsent(baseNameIdx, resId);
                     }
+                    String original = attrValue(at);
+                    String exact = null;
+                    if (original != null && inQueries) {
+                        exact = original;
+                    } else if (original != null
+                            && isClassAttr(element, attrName)) {
+                        exact = expandClassName(original, oldPkg);
+                        if (!exact.equals(original)) {
+                            base.relativeClassesExpanded++;
+                        }
+                    } else if (original != null
+                            && "taskAffinity".equals(attrName)) {
+                        int[] iso = new int[1];
+                        exact = isolateTaskAffinity(original, oldPkg,
+                                newPkg, iso);
+                        base.taskAffinityIsolated += iso[0];
+                    } else if ("provider".equals(element)
+                            && "authorities".equals(attrName)
+                            && authorityFinal.containsKey(i)) {
+                        exact = authorityFinal.get(i);
+                    }
                     boolean force = isForceRenameAttr(element, attrName);
                     if (at[3] >= 0) {
-                        remapStringField(copy, rel + 8, base,
-                                str(at[3]), oldPkg, newPkg, force);
+                        if (exact != null) {
+                            Le.putI32(copy, rel + 8,
+                                    base.pool.indexOf(exact));
+                        } else {
+                            remapStringField(copy, rel + 8, base,
+                                    str(at[3]), oldPkg, newPkg, force);
+                        }
                     }
                     if (at[4] == 0x03) {
-                        remapStringField(copy, rel + 16, base,
-                                str(at[5]), oldPkg, newPkg, force);
+                        if (exact != null) {
+                            Le.putI32(copy, rel + 16,
+                                    base.pool.indexOf(exact));
+                        } else {
+                            remapStringField(copy, rel + 16, base,
+                                    str(at[5]), oldPkg, newPkg, force);
+                        }
                     }
+                }
+                Set<String> removeNames = removeByChunk.get(i);
+                if (removeNames != null && !removeNames.isEmpty()) {
+                    copy = removeAttrsFromCopy(copy, this, i, removeNames);
                 }
                 List<int[]> edits = editsByChunk.get(i);
                 if (edits != null && !edits.isEmpty()) {
@@ -1676,6 +2169,34 @@ final class Axml {
             out.write(copy, 0, copy.length);
         }
         return out.toByteArray();
+    }
+
+    /** Remove named attributes from a copied start-element chunk. */
+    private static byte[] removeAttrsFromCopy(byte[] copy, Axml split,
+                                              int chunkIdx,
+                                              Set<String> removeNames) {
+        int attrStart = Le.u16(copy, 16 + 8);
+        int attrSize = Le.u16(copy, 16 + 10);
+        List<int[]> existing = split.attributes(chunkIdx);
+        ByteArrayOutputStream rebuilt = new ByteArrayOutputStream();
+        rebuilt.write(copy, 0, 16 + attrStart);
+        int kept = 0;
+        for (int[] at : existing) {
+            int rel = at[0] - split.chunks.get(chunkIdx)[0];
+            if (removeNames.contains(split.canonicalAttrName(at))
+                    && (at[1] < 0 || ANDROID_NS.equals(split.str(at[1])))) {
+                continue;
+            }
+            rebuilt.write(copy, rel, attrSize);
+            kept++;
+        }
+        int tailAt = 16 + attrStart + existing.size() * attrSize;
+        rebuilt.write(copy, tailAt, copy.length - tailAt);
+        byte[] out = rebuilt.toByteArray();
+        Le.putI32(out, 4, out.length);
+        out[16 + 12] = (byte) kept;
+        out[16 + 13] = (byte) (kept >> 8);
+        return out;
     }
 
     /** Apply [nameIdx,type,data,rawIdx] edits to a copied start element. */
@@ -1803,16 +2324,16 @@ final class Axml {
         return out.toByteArray();
     }
 
-    /** Resolve a manifest component name to the clone's FQCN. */
+    /**
+     * Resolve a manifest component name to its class FQCN in the
+     * ORIGINAL package (0.27.8): the dex still contains the original
+     * classes, so a shortcut alias must target the original class,
+     * not a clone-package class that does not exist.
+     */
     private static String resolveComponentName(String name, String oldPkg,
                                                String newPkg) {
         if (name == null || name.isEmpty()) return null;
-        if (name.startsWith(".")) return newPkg + name;
-        if (name.indexOf('.') < 0) return newPkg + "." + name;
-        if (name.equals(oldPkg) || name.startsWith(oldPkg + ".")) {
-            return newPkg + name.substring(oldPkg.length());
-        }
-        return name;
+        return expandClassName(name, oldPkg);
     }
 
     /**
@@ -1838,7 +2359,10 @@ final class Axml {
         for (Object[] c : preComponents) {
             String resolved = resolveComponentName((String) c[2],
                     oldPkg, newPkg);
-            if (aliasName.equals(resolved)) {
+            if (aliasName.equals(resolved)
+                    || aliasName.equals(c[2])
+                    || (resolved != null && resolved.equals(
+                            oldPkg + ".EchoShortcut"))) {
                 if (warnings != null) warnings.add("Shortcut alias was "
                         + "skipped: a component named " + aliasName
                         + " already exists.");
@@ -1966,7 +2490,7 @@ final class Axml {
     }
 
     /** Index of the END_ELEMENT chunk matching start chunk ci, or -1. */
-    private int matchingEnd(int ci) {
+    int matchingEnd(int ci) {
         Integer end = matchingEnds.get(ci);
         return end == null ? -1 : end;
     }
@@ -1983,7 +2507,7 @@ final class Axml {
             rebuilt.write(data, chunk0[0], 16 + attrStart0);
             int kept = 0;
             for (int[] at : existing0) {
-                if (removeNames.contains(str(at[2]))
+                if (removeNames.contains(canonicalAttrName(at))
                         && (at[1] < 0 || ANDROID_NS.equals(str(at[1])))) continue;
                 rebuilt.write(data, at[0], attrSize0);
                 kept++;

@@ -3445,10 +3445,17 @@ public class CloneBridge {
 
     /**
      * Decode a picked icon with bounds/caps and EXIF orientation
-     * applied, center-cropped square at up to 768px so photo
-     * detail survives storage compression in the UI.
+     * applied, center-cropped square at up to 768px. Sampling
+     * keeps the sampled square at or above the target whenever
+     * the source allows, so the final stepwise downscale never
+     * starts from a small intermediate that would blur.
      */
     private Bitmap decodeIconBitmap(byte[] bytes) throws Exception {
+        return decodeIconSquare(bytes, 768, false);
+    }
+
+    private static Bitmap decodeIconSquare(byte[] bytes, int max,
+            boolean exact) throws Exception {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
@@ -3461,8 +3468,14 @@ public class CloneBridge {
         }
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = 1;
-        while (bounds.outWidth / opts.inSampleSize > 1024
-                || bounds.outHeight / opts.inSampleSize > 1024) {
+        int minDim = Math.min(bounds.outWidth, bounds.outHeight);
+        int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+        // Halve while the sampled square stays >= max (detail is
+        // preserved for the stepwise scale below), but always
+        // halve a very wide/tall source down to a bounded decode.
+        while ((minDim / (opts.inSampleSize * 2) >= max
+                && maxDim / opts.inSampleSize > max)
+                || maxDim / opts.inSampleSize > 4096) {
             opts.inSampleSize *= 2;
         }
         Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
@@ -3509,12 +3522,35 @@ public class CloneBridge {
             Bitmap cropped = Bitmap.createBitmap(bmp, x, y, side, side);
             if (cropped != bmp) { bmp.recycle(); bmp = cropped; }
         }
-        int max = 768;
-        if (bmp.getWidth() > max) {
-            Bitmap scaled = Bitmap.createScaledBitmap(bmp, max, max, true);
+        if (bmp.getWidth() > max || (exact && bmp.getWidth() != max)) {
+            Bitmap scaled = scaleBitmapStepwise(bmp, max, max);
             if (scaled != bmp) { bmp.recycle(); bmp = scaled; }
         }
         return bmp;
+    }
+
+    /**
+     * Downscale in halving steps with filtered scaling: a single
+     * coarse step (e.g. 4000px to 512px) aliases fine detail,
+     * while halving keeps each step's filter footprint honest.
+     * Upscaling a smaller source is one filtered step.
+     */
+    private static Bitmap scaleBitmapStepwise(Bitmap bmp, int w, int h) {
+        Bitmap cur = bmp;
+        while (cur.getWidth() / 2 >= w && cur.getHeight() / 2 >= h
+                && (cur.getWidth() > w || cur.getHeight() > h)) {
+            Bitmap half = Bitmap.createScaledBitmap(cur,
+                    Math.max(w, cur.getWidth() / 2),
+                    Math.max(h, cur.getHeight() / 2), true);
+            if (half != cur && cur != bmp) cur.recycle();
+            cur = half;
+        }
+        if (cur.getWidth() != w || cur.getHeight() != h) {
+            Bitmap scaled = Bitmap.createScaledBitmap(cur, w, h, true);
+            if (scaled != cur && cur != bmp) cur.recycle();
+            cur = scaled;
+        }
+        return cur;
     }
 
     /**
@@ -4930,25 +4966,18 @@ public class CloneBridge {
         }
     }
 
-    /** Normalize a picked replacement (JPEG/PNG/WebP data URI from
-     *  storage) to a 512px center-cropped PNG for the engine. The
-     *  UI stores opaque photos as JPEG so they stay 512px within
-     *  the record cap instead of collapsing to a tiny PNG. */
+    /** Normalize a picked replacement icon to a 512px
+     *  center-cropped PNG for the engine, through the same
+     *  bounds/sample/EXIF/stepwise-downscale path as picking.
+     *  The UI stores the icon as a lossless 512px PNG, so this
+     *  is normally an exact-size pass-through re-encode. */
     private static byte[] normalizeReplacementIcon(byte[] bytes) {
         if (bytes == null) return null;
         try {
-            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-            if (bmp == null) return bytes;
-            int side = Math.min(bmp.getWidth(), bmp.getHeight());
-            Bitmap square = Bitmap.createBitmap(bmp,
-                    (bmp.getWidth() - side) / 2,
-                    (bmp.getHeight() - side) / 2, side, side);
-            Bitmap scaled = Bitmap.createScaledBitmap(square, 512, 512, true);
+            Bitmap scaled = decodeIconSquare(bytes, 512, true);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             boolean ok = scaled.compress(Bitmap.CompressFormat.PNG, 100, out);
-            if (scaled != square) scaled.recycle();
-            if (square != bmp) square.recycle();
-            bmp.recycle();
+            scaled.recycle();
             return ok && out.size() > 0 ? out.toByteArray() : bytes;
         } catch (Throwable e) {
             return bytes;

@@ -667,7 +667,24 @@ final class PngIcon {
 
     // --- Transforms ---
 
+    /**
+     * Resize with stepwise halving on large downscales: bilinear
+     * in one coarse step (e.g. 1600px to 512px) samples only a
+     * few source pixels and aliases fine detail. Halving first
+     * keeps every step within a 2:1 ratio. Same-size is a copy.
+     */
     static Image resize(Image src, int w, int h) {
+        Image cur = src;
+        while (cur.w > w || cur.h > h) {
+            int nw = cur.w / 2 >= w ? Math.max(w, cur.w / 2) : cur.w;
+            int nh = cur.h / 2 >= h ? Math.max(h, cur.h / 2) : cur.h;
+            if (nw == cur.w && nh == cur.h) break;
+            cur = resizeOnce(cur, nw, nh);
+        }
+        return resizeOnce(cur, w, h);
+    }
+
+    private static Image resizeOnce(Image src, int w, int h) {
         // Always copy: callers mutate the result (tint/flip/badge),
         // and src may be the shared replacement/splash image reused
         // for every icon entry.
