@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.8")
+      && html.includes("Current version: 0.27.13")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
@@ -206,9 +206,9 @@ check(kt.includes("setSupportZoom(false)")
     "update source is the public GitHub repo");
 }
 {
-  // 0.27.5: splash like the App Cloner video -- native, before
-  // first frame, transparent window (launcher visible), one
-  // 900 ms cycle then still, no text, no HTML overlay.
+  // Splash: native, before first frame, transparent window
+  // (launcher visible), no text, no HTML overlay. 0.27.13 loop:
+  // jump in / hold / jump out / hold (2.1 s) during preload.
   const mainActivity = fs.readFileSync(path.join(root,
     "src-tauri/gen/android/app/src/main/java/echo/celestine/app/MainActivity.kt"),
     "utf8");
@@ -227,10 +227,20 @@ check(kt.includes("setSupportZoom(false)")
       && !splashView.includes("Loading apps")
       && !splashView.includes("drawText"),
     "native twin-card splash has no loading text");
-  check(splashView.includes("CYCLE_MS = 900L")
-      && splashView.includes("Math.min(1f, elapsed")
+  const splashTiming = fs.readFileSync(path.join(root,
+    "src-tauri/gen/android/app/src/main/java/echo/celestine/app/engine/SplashTiming.java"),
+    "utf8");
+  check(splashTiming.includes("IN_MS = 800L")
+      && splashTiming.includes("HOLD_WHOLE_MS = 250L")
+      && splashTiming.includes("OUT_MS = 800L")
+      && splashTiming.includes("HOLD_SEP_MS = 250L")
+      && splashView.includes("SplashTiming.tAt(elapsed)")
       && splashView.includes("0.50f / 268f"),
-    "one 900 ms cycle, logo ~50% width, then holds still");
+    "2.1 s jump in/out loop, logo ~50% width");
+  check(splashView.includes("beginFinish()")
+      && splashView.includes("SplashTiming.finishDelayAt(elapsed)")
+      && splashView.includes("reducedMotion"),
+    "finish moves to whole logo; reduced-motion stays whole");
   const theme = fs.readFileSync(path.join(root,
     "src-tauri/gen/android/app/src/main/res/values/themes.xml"),
     "utf8");
@@ -241,9 +251,13 @@ check(kt.includes("setSupportZoom(false)")
       && theme.includes("@android:color/transparent")
       && theme31.includes("windowSplashScreenBackground"),
     "transparent starting window, launcher stays visible");
-  check(mainActivity.includes("900L - elapsed")
+  check(mainActivity.includes("beginFinish()")
+      && mainActivity.includes("splashDismissScheduled")
+      && mainActivity.includes("dismissNativeSplash(force = true)")
       && mainActivity.includes("setDuration(150)"),
-    "no forced splash duration, short 150 ms fade to Home");
+    "dismiss waits for whole logo, anti-double, cap forces, 150 ms fade");
+  check(!js.includes("900 - (Date.now() - started)"),
+    "JS signals preload done at once, no 900 ms minimum");
   check(js.includes("for (const a of installedApps)")
       && js.includes("attempt < 3")
       && js.includes("await preloadAppsAndIcons();")
@@ -267,7 +281,7 @@ check(kt.includes("setSupportZoom(false)")
       && js.includes("Append BEFORE loading")
       && !js.includes("if (!box.isConnected) return; // list was re-rendered meanwhile"),
     "cached icons applied after rows appended, not discarded detached");
-  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.8"')
+  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.13"')
       && js.includes("echoapp-icon-cache-version")
       && js.includes("function cacheIcon")
       && js.includes("validIconUri"),

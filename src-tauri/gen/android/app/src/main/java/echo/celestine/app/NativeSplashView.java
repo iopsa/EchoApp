@@ -14,6 +14,8 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.View;
 
+import echo.celestine.app.engine.SplashTiming;
+
 /**
  * Native earliest-window splash, modelled on the opening the user
  * showed in a video: no separate fullscreen loading page and no
@@ -22,15 +24,20 @@ import android.view.View;
  * (about half the screen width) while apps/icons preload in the
  * hidden WebView underneath.
  *
- * The twin cards play exactly one short cycle -- jump in from the
- * sides, bounce, merge into the exact overlapping icon position
- * (white/front lower-left, purple/back upper-right), orbit ring
- * travelling once with its back arc hidden behind the cards and
- * front arc visible -- then the logo holds perfectly still as the
- * loading indicator until preload finishes. It never loops.
+ * The twin cards loop while preload runs (approved preview,
+ * 0.27.13): jump in from the sides and merge into the exact
+ * overlapping icon position (white/front lower-left, purple/back
+ * upper-right), hold whole briefly, jump back out along the exact
+ * reverse path, hold separated briefly, repeat -- one 2.1 s period
+ * (see SplashTiming), orbit ring travelling continuously with its
+ * back arc hidden behind the cards and front arc visible. When
+ * preload finishes the splash moves to the whole logo from wherever
+ * it is (never stopping separated, at most 800 ms extra), then
+ * MainActivity fades it into Home.
  */
 public class NativeSplashView extends View {
-    private static final long CYCLE_MS = 900L;
+    // Orbit dash travel period; matches the approved preview.
+    private static final long ORBIT_MS = 900L;
 
     // Keyframes from the approved splash-preview.html (dp offsets
     // from stage center, rotation degrees, scale).
@@ -50,6 +57,11 @@ public class NativeSplashView extends View {
     private final boolean reducedMotion;
     private final long startedAt = SystemClock.uptimeMillis();
     private boolean running = true;
+    // Finishing move toward the whole logo once preload is done.
+    private boolean finishing = false;
+    private long finishStartedAt = 0L;
+    private float finishFromT = 1f;
+    private long finishDurationMs = 0L;
     // Pixels per design unit, set in onDraw so the whole logo
     // (orbit included) spans about half the screen width.
     private float unit = 0f;
@@ -72,6 +84,28 @@ public class NativeSplashView extends View {
 
     public void stop() {
         running = false;
+    }
+
+    /**
+     * Preload finished: start moving to the whole logo from the
+     * current loop position and return how many milliseconds that
+     * takes (0 when already whole or reduced-motion). Idempotent:
+     * repeat calls report the remaining time of the same move.
+     */
+    public long beginFinish() {
+        if (reducedMotion) return 0L;
+        long now = SystemClock.uptimeMillis();
+        if (finishing) {
+            return Math.max(0L,
+                    finishDurationMs - (now - finishStartedAt));
+        }
+        long elapsed = now - startedAt;
+        finishing = true;
+        finishStartedAt = now;
+        finishFromT = SplashTiming.finishFromTAt(elapsed);
+        finishDurationMs = SplashTiming.finishDelayAt(elapsed);
+        postInvalidateOnAnimation();
+        return finishDurationMs;
     }
 
     @Override
@@ -119,24 +153,31 @@ public class NativeSplashView extends View {
                 getHeight() * 0.55f / 268f);
         float cx = getWidth() / 2f;
         float cy = getHeight() / 2f;
-        long elapsed = SystemClock.uptimeMillis() - startedAt;
-        // One cycle only: clamp at the settled icon position and
-        // hold still for however long preload still needs.
-        float t = reducedMotion ? 1f
-                : Math.min(1f, elapsed / (float) CYCLE_MS);
-        long animElapsed = reducedMotion ? CYCLE_MS
-                : Math.min(elapsed, CYCLE_MS);
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - startedAt;
+        float t;
+        float breath = 1f;
+        if (reducedMotion) {
+            t = 1f;
+        } else if (finishing) {
+            t = SplashTiming.finishTAt(finishFromT, finishDurationMs,
+                    now - finishStartedAt);
+        } else {
+            t = SplashTiming.tAt(elapsed);
+            breath = SplashTiming.breathScaleAt(elapsed);
+        }
+        // Orbit travels from total elapsed, never pausing in holds.
+        long animElapsed = reducedMotion ? ORBIT_MS : elapsed;
 
         drawOrbit(canvas, cx, cy, animElapsed, false);
         float[] purple = sample(PURPLE, t);
         float[] white = sample(WHITE, t);
-        drawCard(canvas, cx, cy, purple, true);
-        drawCard(canvas, cx, cy, white, false);
+        drawCard(canvas, cx, cy, purple, true, breath);
+        drawCard(canvas, cx, cy, white, false, breath);
         drawOrbit(canvas, cx, cy, animElapsed, true);
         drawSparkle(canvas, cx - dp(92), cy - dp(88), t);
 
-        // Stop redrawing once settled: a still logo, no loop.
-        if (running && !reducedMotion && elapsed < CYCLE_MS) {
+        if (running && !reducedMotion) {
             postInvalidateOnAnimation();
         }
     }
@@ -160,9 +201,8 @@ public class NativeSplashView extends View {
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setColor(front ? Color.argb(242, 139, 108, 255)
                 : Color.argb(230, 124, 92, 255));
-        // Ring travels once during the single cycle, then rests.
-        float phase = -(Math.min(elapsed, CYCLE_MS)
-                / (float) CYCLE_MS) * dp(234);
+        // Ring travels continuously for the whole loading time.
+        float phase = -(elapsed / (float) ORBIT_MS) * dp(234);
         paint.setPathEffect(new DashPathEffect(
                 new float[]{dp(120), dp(34), dp(46), dp(34)}, phase));
         canvas.drawOval(new RectF(-dp(134), -dp(54), dp(134), dp(54)),
@@ -171,12 +211,12 @@ public class NativeSplashView extends View {
     }
 
     private void drawCard(Canvas canvas, float cx, float cy,
-                          float[] frame, boolean purple) {
+                          float[] frame, boolean purple, float breath) {
         float size = dp(96);
         canvas.save();
         canvas.translate(cx + dp(frame[0]), cy + dp(frame[1]));
         canvas.rotate(frame[2]);
-        canvas.scale(frame[3], frame[3]);
+        canvas.scale(frame[3] * breath, frame[3] * breath);
         RectF rect = new RectF(-size / 2, -size / 2, size / 2, size / 2);
 
         // Soft shadow under the card.

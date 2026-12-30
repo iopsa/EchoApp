@@ -358,9 +358,15 @@
       <button class="secondary" id="full-backup-import">Import full backup…</button>
       <p class="hint status-line" id="bundle-status" role="status" aria-live="polite"></p>
     </div>
+    <div class="card">
+      <strong>Log</strong>
+      <p class="hint">Save the clone log for troubleshooting.</p>
+      <button class="secondary" id="log-export">Export log</button>
+      <p class="hint status-line" id="log-export-status" role="status" aria-live="polite">Saves to Documents/EchoApp/file.log</p>
+    </div>
     <div class="card" id="updates-card">
       <strong>Updates</strong>
-      <p class="hint status-line" id="update-current" role="status">Current version: 0.27.8</p>
+      <p class="hint status-line" id="update-current" role="status">Current version: 0.27.13</p>
       <p class="hint status-line" id="update-status" role="status" aria-live="polite">Not checked yet.</p>
       <div id="update-notes" class="update-notes" hidden></div>
       <button class="secondary" id="update-check">Check for updates</button>
@@ -368,7 +374,7 @@
       <p class="hint">Internet is only used for updates from GitHub, when you tap Check.</p>
     </div>
     <div class="card about">
-      <strong>EchoApp 0.27.8</strong>
+      <strong>EchoApp 0.27.13</strong>
       <p><code>echo.celestine.app</code></p>
       <p>Cloning is fully on-device. No account.</p>
       <p>Keep updating this build to keep your clones updatable.</p>
@@ -420,6 +426,8 @@
     <div class="log-head"><strong id="log-title">Clone log</strong>
       <button class="ghost small" id="log-close">Close</button></div>
     <pre id="log-body" tabindex="0"></pre>
+    <button class="secondary" id="log-export-app">Export app</button>
+    <p class="hint status-line" id="log-export-app-status" role="status" aria-live="polite"></p>
     <button class="secondary" id="log-copy">Copy log</button>
     <button class="secondary" id="log-save-rule" hidden>Save options as rule</button>
   </div>

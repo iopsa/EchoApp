@@ -49,6 +49,8 @@ final class Arsc {
         int typeId;
         int entryIndex;
         String locale = ""; // "" = default config
+        int density;        // config density (0xfffe anydpi, 0xffff nodpi)
+        int chunkOff;       // type chunk offset relative to package base
         boolean complex;    // bag entry (plurals/style/array)
         boolean compact;    // compact entry encoding
         int resId() { return (packageId << 24) | (typeId << 16) | entryIndex; }
@@ -154,6 +156,17 @@ final class Arsc {
                     opts.iconFallbackEntryName);
         }
         int iconFallbackRepointed = 0;
+        int iconFallbackSeen = 0;
+        int anydpiChunksConverted = 0;
+        int anydpiEntriesKept = 0;
+        // 0.27.10: split tables may carry the icon under a
+        // different package byte; match on type+entry (low 24).
+        java.util.Set<Integer> iconFallbackLow24 = new HashSet<>();
+        if (opts != null) {
+            for (int id : opts.iconFallbackResIds) {
+                iconFallbackLow24.add(id & 0xffffff);
+            }
+        }
         int iconColorRefs = 0;
         // Forced locale: key name -> global-pool index of chosen value.
         Map<String, Integer> localeIndex = new HashMap<>();
@@ -264,14 +277,27 @@ final class Arsc {
                 }
                 if (opts != null) {
                     List<EntryRef> pkgEntries;
+                    java.util.Set<Integer> iconTypeIds = new HashSet<>();
                     try {
+                        // 0.27.9: icon repointing must not depend
+                        // on the type NAME (obfuscated tables rename
+                        // types); scan by the type ids of the icon
+                        // resource ids themselves, plus the historic
+                        // color/string/drawable/mipmap names.
+                        for (int id : opts.iconFallbackResIds) {
+                            iconTypeIds.add((id >> 16) & 0xff);
+                        }
+                        for (int id : opts.vectorReplaceResIds) {
+                            iconTypeIds.add((id >> 16) & 0xff);
+                        }
                         pkgEntries = (vectorReplaceIndex >= 0
                                 || iconFallbackIndex >= 0
                                 || (opts.iconColorResIds != null
                                         && !opts.iconColorResIds.isEmpty()))
                                 ? entries(chunk, 0, new HashSet<>(
                                         Arrays.asList("color", "string",
-                                                "drawable", "mipmap")))
+                                                "drawable", "mipmap")),
+                                        iconTypeIds)
                                 : entries(chunk, 0);
                     } catch (IllegalArgumentException badEntries) {
                         // Keep the package rename above; only the
@@ -283,7 +309,70 @@ final class Arsc {
                                     + "); resource edits for them were skipped.");
                         }
                     }
+                    // 0.27.11: an anydpi-config entry repointed at
+                    // a PNG decodes at density 65534 (BitmapFactory
+                    // only exempts DENSITY_NONE), so a 512px icon
+                    // becomes ~4px and the launcher stretches that
+                    // blur over the slot: cream square, tiny dot
+                    // (device MX Player/Twitter, 2026-12-30; both
+                    // logs showed fallback repointing "succeeded").
+                    // When every entry in an anydpi type chunk is
+                    // being repointed to the fallback PNG, convert
+                    // the chunk config to nodpi (no scaling). When
+                    // the chunk is mixed, keep the anydpi entry on
+                    // its original adaptive XML instead of
+                    // repointing it at a bitmap.
+                    boolean[] iconMatches = new boolean[pkgEntries.size()];
+                    boolean[] vectorMatches = new boolean[pkgEntries.size()];
+                    Map<Integer, int[]> chunkStats = new HashMap<>();
+                    for (int i = 0; i < pkgEntries.size(); i++) {
+                        EntryRef e = pkgEntries.get(i);
+                        iconMatches[i] = iconFallbackIndex >= 0
+                                && (iconFallbackLow24.contains(
+                                        e.resId() & 0xffffff)
+                                    || (e.keyName != null
+                                        && opts.iconFallbackKeyNames
+                                                .contains(e.keyName)
+                                        && iconTypeIds.contains(e.typeId))
+                                    || (e.dataType == 0x03
+                                        && globalPool != null
+                                        && e.data >= 0
+                                        && e.data < globalPool.strings.size()
+                                        && opts.iconFallbackPaths.contains(
+                                                globalPool.strings.get(
+                                                        e.data))));
+                        vectorMatches[i] = vectorReplaceIndex >= 0
+                                && opts.vectorReplaceResIds.contains(
+                                        e.resId());
+                        int[] st = chunkStats.computeIfAbsent(e.chunkOff,
+                                k -> new int[2]);
+                        st[0]++;
+                        if (iconMatches[i] || vectorMatches[i]) st[1]++;
+                    }
+                    java.util.Set<Integer> anydpiConvert = new HashSet<>();
                     for (EntryRef e : pkgEntries) {
+                        if (e.density == 0xfffe) {
+                            int[] st = chunkStats.get(e.chunkOff);
+                            if (st != null && st[1] > 0 && st[1] == st[0]) {
+                                anydpiConvert.add(e.chunkOff);
+                            }
+                        }
+                    }
+                    for (int chunkOff : anydpiConvert) {
+                        // ResTable_config density at chunk+20+14.
+                        Le.putU16(chunk, chunkOff + 20 + 14, 0xffff);
+                        anydpiChunksConverted++;
+                    }
+                    for (int ei = 0; ei < pkgEntries.size(); ei++) {
+                        EntryRef e = pkgEntries.get(ei);
+                        boolean iconMatch = iconMatches[ei]
+                                && (e.density != 0xfffe
+                                        || anydpiConvert.contains(
+                                                e.chunkOff));
+                        if (iconMatches[ei] && !iconMatch) {
+                            anydpiEntriesKept++;
+                        }
+                        if (iconMatch) iconFallbackSeen++;
                         if (e.complex) {
                             // Bag entries (plurals, string-array, style)
                             // cannot be edited as simple values; record
@@ -295,20 +384,17 @@ final class Arsc {
                             }
                             continue;
                         }
-                        if (iconFallbackIndex >= 0
-                                && opts.iconFallbackResIds.contains(e.resId())
-                                && ("drawable".equals(e.typeName)
-                                        || "mipmap".equals(e.typeName))) {
+                        if (iconMatch) {
                             chunk[e.valueOff + 3] = 0x03;
                             Le.putI32(chunk, e.valueOff + 4,
                                     iconFallbackIndex);
                             iconFallbackRepointed++;
                             continue;
                         }
-                        if (vectorReplaceIndex >= 0
-                                && opts.vectorReplaceResIds.contains(e.resId())
-                                && ("drawable".equals(e.typeName)
-                                        || "mipmap".equals(e.typeName))) {
+                        if (vectorMatches[ei]
+                                && (e.density != 0xfffe
+                                        || anydpiConvert.contains(
+                                                e.chunkOff))) {
                             // Repoint every config of the vector
                             // foreground entry at the added PNG.
                             // Works for string-path and alias
@@ -408,7 +494,19 @@ final class Arsc {
             }
             result.iconFallbackApplied += iconFallbackRepointed;
             result.iconColorRefsRecolored += iconColorRefs;
-            if (iconFallbackIndex >= 0 && iconFallbackRepointed == 0) {
+            if (iconFallbackIndex >= 0 && iconFallbackRepointed == 0
+                    && iconFallbackSeen > 0) {
+                result.warnings.add("The edited fallback icon could "
+                        + "not be repointed in resources.arsc; the "
+                        + "original icon layers were kept.");
+            } else if (iconFallbackIndex >= 0
+                    && iconFallbackRepointed == 0 && opts.splitPart) {
+                // Normal for language/abi splits: this part carries
+                // no icon entry, the base fallback governs.
+                result.log.add("No icon entry in this part; "
+                        + "the base icon applies.");
+            } else if (iconFallbackIndex >= 0
+                    && iconFallbackRepointed == 0) {
                 result.warnings.add("The edited fallback icon could "
                         + "not be repointed in resources.arsc; the "
                         + "original icon layers were kept.");
@@ -420,6 +518,19 @@ final class Arsc {
                         + (iconFallbackRepointed == 1 ? "y" : "ies")
                         + "), bypassing the original adaptive layers "
                         + "including monochrome.");
+            }
+            if (anydpiChunksConverted > 0) {
+                result.log.add("anydpi icon config converted to "
+                        + "nodpi (" + anydpiChunksConverted
+                        + " chunk(s)) so the fallback PNG is not "
+                        + "density-scaled to a few pixels.");
+            }
+            if (anydpiEntriesKept > 0) {
+                result.log.add(anydpiEntriesKept + " anydpi icon "
+                        + "entr" + (anydpiEntriesKept == 1 ? "y" : "ies")
+                        + " kept on the original adaptive XML "
+                        + "(mixed anydpi chunk; a bitmap there would "
+                        + "decode at density 65534).");
             }
             result.colorEditsApplied += colorsApplied.size();
             result.stringEditsApplied += stringsApplied.size();
@@ -613,7 +724,7 @@ final class Arsc {
                     ? 2000000 : Math.max(limit, limit * 4);
             for (int[] pkg : packages) {
                 if (all.size() >= collectCap) break;
-                all.addAll(entries(data, pkg[0], null,
+                all.addAll(entries(data, pkg[0], null, null,
                         collectCap - all.size()));
             }
             // Default-config values first so the UI shows the base text.
@@ -669,21 +780,107 @@ final class Arsc {
             if (globalPool == null) return out;
             Set<String> types = new HashSet<>(Arrays.asList(
                     "mipmap", "drawable", "color"));
+            // 0.27.9: also scan by type id so obfuscated type
+            // names still resolve icon entries.
+            Set<Integer> typeIds = new HashSet<>();
+            for (int id : resIds) typeIds.add((id >> 16) & 0xff);
             Map<Integer, List<EntryRef>> byId = new HashMap<>();
             for (int base : packages) {
-                for (EntryRef e : entries(data, base, types)) {
-                    byId.computeIfAbsent(e.resId(),
+                for (EntryRef e : entries(data, base, types, typeIds)) {
+                    // Low 24 bits: split tables may use a different
+                    // package byte for the same icon resource.
+                    byId.computeIfAbsent(e.resId() & 0xffffff,
                             k -> new ArrayList<>()).add(e);
                 }
             }
             for (int id : resIds) {
                 List<String> paths = new ArrayList<>();
                 if (out.size() >= 1000) break;
-                collectPaths(id, byId, globalPool, paths, new HashSet<>(), 0);
+                collectPaths(id & 0xffffff, byId, globalPool, paths,
+                        new HashSet<>(), 0);
                 if (!paths.isEmpty()) out.put(id, paths);
             }
         } catch (Exception ignored) {
             // Best-effort discovery; name heuristic still applies.
+        }
+        return out;
+    }
+
+    /** Key names of the given resource ids in this table. */
+    static Set<String> iconKeyNames(byte[] data, Set<Integer> resIds) {
+        Set<String> out = new HashSet<>();
+        if (data == null || resIds == null || resIds.isEmpty()) return out;
+        try {
+            Set<Integer> low24 = new HashSet<>();
+            Set<Integer> typeIds = new HashSet<>();
+            for (int id : resIds) {
+                low24.add(id & 0xffffff);
+                typeIds.add((id >> 16) & 0xff);
+            }
+            int headerSize = Le.u16(data, 2);
+            int off = headerSize;
+            while (off + 8 <= data.length) {
+                int type = Le.u16(data, off);
+                int size = Le.i32(data, off + 4);
+                if (size < 8 || off > data.length - size) break;
+                if (type == 0x0200) {
+                    for (EntryRef e : entries(data, off,
+                            new HashSet<>(Arrays.asList(
+                                    "mipmap", "drawable")), typeIds)) {
+                        if (low24.contains(e.resId() & 0xffffff)
+                                && e.keyName != null) {
+                            out.add(e.keyName);
+                        }
+                    }
+                }
+                off += size;
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** All file paths under the given type ids (any entry). Used
+     *  so bitmap files in a density split are replaced directly
+     *  even when their entry id differs from the base icon id. */
+    static Set<String> filePathsForTypeIds(byte[] data,
+                                           Set<Integer> typeIds) {
+        Set<String> out = new HashSet<>();
+        if (data == null || typeIds == null || typeIds.isEmpty()) {
+            return out;
+        }
+        try {
+            int headerSize = Le.u16(data, 2);
+            StringPool globalPool = null;
+            List<Integer> packages = new ArrayList<>();
+            int off = headerSize;
+            while (off + 8 <= data.length) {
+                int type = Le.u16(data, off);
+                int size = Le.i32(data, off + 4);
+                if (size < 8 || off > data.length - size) break;
+                if (type == 0x0001) {
+                    if (globalPool != null) return out;
+                    globalPool = StringPool.parse(data, off);
+                } else if (type == 0x0200) packages.add(off);
+                off += size;
+            }
+            if (globalPool == null) return out;
+            for (int base : packages) {
+                for (EntryRef e : entries(data, base,
+                        new HashSet<>(Arrays.asList(
+                                "mipmap", "drawable")), typeIds)) {
+                    if (!typeIds.contains(e.typeId) || e.complex) continue;
+                    if (e.dataType == 0x03 && e.data >= 0
+                            && e.data < globalPool.strings.size()) {
+                        String path = globalPool.strings.get(e.data);
+                        if (path != null && path.startsWith("res/")
+                                && out.size() < 512) {
+                            out.add(path);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
         }
         return out;
     }
@@ -703,7 +900,8 @@ final class Arsc {
                         && paths.size() < 64
                         && !paths.contains(path)) paths.add(path);
             } else if (e.dataType == 0x01) {
-                collectPaths(e.data, byId, globalPool, paths, seen, depth + 1);
+                collectPaths(e.data & 0xffffff, byId, globalPool, paths,
+                        seen, depth + 1);
             }
         }
     }
@@ -814,11 +1012,18 @@ final class Arsc {
     /** types==null keeps the historic color/string-only behaviour. */
     private static List<EntryRef> entries(byte[] data, int base,
                                           Set<String> types) {
-        return entries(data, base, types, 2000000);
+        return entries(data, base, types, null, 2000000);
     }
 
     private static List<EntryRef> entries(byte[] data, int base,
-                                          Set<String> types, int limit) {
+                                          Set<String> types,
+                                          Set<Integer> typeIds) {
+        return entries(data, base, types, typeIds, 2000000);
+    }
+
+    private static List<EntryRef> entries(byte[] data, int base,
+                                          Set<String> types,
+                                          Set<Integer> typeIds, int limit) {
         List<EntryRef> out = new ArrayList<>();
         Le.check(data, base, 288, "resource package header");
         int pkgHeaderSize = Le.u16(data, base + 2);
@@ -856,9 +1061,19 @@ final class Arsc {
                 String typeName = (typeId >= 1 && typeId - 1 < typePool.strings.size())
                         ? typePool.strings.get(typeId - 1) : null;
                 String locale = configLocale(data, off);
-                if (typeName != null && (types == null
+                int configDensity = 0;
+                if (size >= 36 && Le.i32(data, off + 20) >= 16) {
+                    configDensity = Le.u16(data, off + 20 + 14);
+                }
+                // 0.27.10: split tables may trim the type pool so
+                // the icon type id has no name at all; matching by
+                // type id must not require a name (device log
+                // 2026-12-30: config.xxhdpi icon entry was missed).
+                if ((types == null
                         ? ("color".equals(typeName) || "string".equals(typeName))
-                        : types.contains(typeName))) {
+                        : (types.contains(typeName)
+                                || (typeIds != null
+                                        && typeIds.contains(typeId))))) {
                     boolean sparse = (flags & 0x01) != 0;
                     boolean offset16 = (flags & 0x02) != 0;
                     int indexEntrySize = sparse ? 4 : (offset16 ? 2 : 4);
@@ -903,6 +1118,8 @@ final class Arsc {
                         e.typeId = typeId;
                         e.entryIndex = entryIndex;
                         e.locale = locale;
+                        e.density = configDensity;
+                        e.chunkOff = off - base;
                         e.complex = complex;
                         e.compact = compact;
                         if (compact && !complex) {

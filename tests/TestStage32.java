@@ -308,7 +308,7 @@ public class TestStage32 {
         iconOpts.replacementIconPng = PngIcon.encode(img);
         CloneOptions.Result ri = clone(adaptive, "icon.apk", iconOpts);
         File iconOut = new File(outDir, "icon.apk");
-        byte[] iconPng = entry(iconOut, "res/echoapp_icon.png");
+        byte[] iconPng = entry(iconOut, "res/drawable-nodpi/echoapp_icon.png");
         check(iconPng != null && PngIcon.isPng(iconPng),
                 "whole-icon PNG entry present");
         PngIcon.Image result = PngIcon.decode(iconPng);
@@ -331,7 +331,7 @@ public class TestStage32 {
         java.util.Set<Integer> ids = manifest(iconOut).iconResourceIds();
         String paths = Arsc.filePathsForResIds(
                 entry(iconOut, "resources.arsc"), ids).values().toString();
-        check(paths.contains("res/echoapp_icon.png"),
+        check(paths.contains("res/drawable-nodpi/echoapp_icon.png"),
                 "icon+roundIcon resolve to whole-icon PNG: " + paths);
         check(ri.iconFallbackApplied >= 1, "whole-icon fallback applied");
 
@@ -358,7 +358,7 @@ public class TestStage32 {
         clone(adaptive, "icon-wide.apk", wideOpts);
         PngIcon.Image wideResult = PngIcon.decode(
                 entry(new File(outDir, "icon-wide.apk"),
-                        "res/echoapp_icon.png"));
+                        "res/drawable-nodpi/echoapp_icon.png"));
         check(wideResult.w == 512 && wideResult.h == 512,
                 "non-square icon resized to 512x512");
         int wideCorner = wideResult.argb[4 * 512 + 4];

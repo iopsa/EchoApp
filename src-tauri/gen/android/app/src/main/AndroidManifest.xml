@@ -11,6 +11,12 @@
     <!-- Required on Android 11+ so the installed non-system app list
          can be read to pick a clone source. Read locally only. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Only for Export log on Android 9 and older, writing exactly
+         Documents/EchoApp/file.log. Android 10+ uses MediaStore and
+         needs no storage permission. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />

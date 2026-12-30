@@ -182,8 +182,29 @@ public final class CloneEngine {
      * alone finds nothing and icon edits silently do nothing.
      * Color ids found along the way go to colorIdsOut when given.
      */
+    /** Manifest icon/roundIcon resource ids of one APK (base part).
+     *  The bridge passes these to every split part via
+     *  CloneOptions.knownIconResIds so density splits repoint the
+     *  same icon resource in their own table (0.27.9). */
+    public static java.util.Set<Integer> manifestIconResIds(File apk) {
+        try {
+            byte[] manifest = readEntry(apk, "AndroidManifest.xml",
+                    16L * 1024 * 1024);
+            if (manifest == null) return new java.util.HashSet<>();
+            return Axml.parse(manifest).iconResourceIds();
+        } catch (Exception e) {
+            return new java.util.HashSet<>();
+        }
+    }
+
     static java.util.Set<String> resolveIconEntries(
             File apk, java.util.Set<Integer> colorIdsOut) {
+        return resolveIconEntries(apk, colorIdsOut, null);
+    }
+
+    static java.util.Set<String> resolveIconEntries(
+            File apk, java.util.Set<Integer> colorIdsOut,
+            java.util.Set<Integer> knownIconIds) {
         java.util.Set<String> paths = new java.util.HashSet<>();
         try {
             byte[] manifest = readEntry(apk, "AndroidManifest.xml",
@@ -193,6 +214,7 @@ public final class CloneEngine {
             if (manifest == null || arsc == null) return paths;
             java.util.Set<Integer> pending =
                     Axml.parse(manifest).iconResourceIds();
+            if (knownIconIds != null) pending.addAll(knownIconIds);
             java.util.Set<Integer> seenIds = new java.util.HashSet<>();
             java.util.Set<String> seenXml = new java.util.HashSet<>();
             for (int depth = 0; depth < 5 && !pending.isEmpty(); depth++) {
@@ -265,8 +287,11 @@ public final class CloneEngine {
         if (!name.startsWith("res/")) return false;
         String lower = name.toLowerCase(java.util.Locale.ROOT);
         String base = lower.substring(lower.lastIndexOf('/') + 1);
+        // ic_app_icon*, not ic_apple (Apple sign-in drawable,
+        // device log 2026-12-30: reported as a kept icon entry).
         if (!lower.contains("launcher") && !base.startsWith("app_icon")
-                && !base.startsWith("ic_app")
+                && !base.startsWith("ic_app_icon")
+                && !base.startsWith("ic_appicon")
                 && !lower.contains("monochrome")) return false;
         return lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".xml");
     }
@@ -882,7 +907,45 @@ public final class CloneEngine {
         if (!opts.hasIconOptions() && !opts.slimClone) return warnings;
         for (File input : inputs) {
             opts.resolvedIconEntries.addAll(resolveIconEntries(
-                    input, opts.adaptiveBackgroundColorResIds));
+                    input, opts.adaptiveBackgroundColorResIds,
+                    opts.knownIconResIds));
+            if (opts.replacementIconPng != null) {
+                // 0.27.10: a density split may carry the launcher
+                // bitmap under an entry id that differs from the
+                // base manifest icon id (device log 2026-12-30,
+                // config.xxhdpi). Replace every bitmap file under
+                // the icon type id(s) directly, so whichever entry
+                // Android config selection picks shows the custom
+                // icon at a sharp size.
+                try {
+                    java.util.Set<Integer> typeIds =
+                            new java.util.HashSet<>();
+                    for (int id : opts.knownIconResIds) {
+                        typeIds.add((id >> 16) & 0xff);
+                    }
+                    for (int id : manifestIconResIds(input)) {
+                        typeIds.add((id >> 16) & 0xff);
+                    }
+                    byte[] arsc = readEntry(input, "resources.arsc",
+                            128L * 1024 * 1024);
+                    if (arsc != null && !typeIds.isEmpty()) {
+                        for (String path : Arsc.filePathsForTypeIds(
+                                arsc, typeIds)) {
+                            String lower = path.toLowerCase(
+                                    java.util.Locale.ROOT);
+                            if (lower.endsWith(".png")
+                                    || lower.endsWith(".webp")) {
+                                opts.resolvedIconEntries.add(path);
+                            }
+                        }
+                        opts.iconFallbackKeyNames.addAll(
+                                Arsc.iconKeyNames(arsc,
+                                        opts.knownIconResIds));
+                    }
+                } catch (Exception ignored) {
+                    // Best-effort; arsc repointing still applies.
+                }
+            }
         }
         if (opts.replacementIconPng != null) {
             prescanVectorReplace(inputs, opts, warnings);
@@ -948,7 +1011,8 @@ public final class CloneEngine {
                     || opts.iconFlipHorizontal;
             boolean badge = opts.iconBadgeNumber > 0;
             java.util.Set<String> unsupported = new java.util.TreeSet<>();
-            java.util.Set<Integer> manifestIconIds = new java.util.HashSet<>();
+            java.util.Set<Integer> manifestIconIds = new java.util.HashSet<>(
+                    opts.knownIconResIds);
             java.util.Set<String> allNames = new java.util.HashSet<>();
             boolean hasMonochrome = false;
             // Source bitmap layers for a composite fallback image:
@@ -965,6 +1029,10 @@ public final class CloneEngine {
                 if (manifest != null) {
                     manifestIconIds.addAll(
                             Axml.parse(manifest).iconResourceIds());
+                }
+                if (arsc != null) {
+                    opts.iconFallbackKeyNames.addAll(
+                            Arsc.iconKeyNames(arsc, manifestIconIds));
                 }
                 // Adaptive part roles by path, for composite order
                 // and monochrome detection.
@@ -1179,10 +1247,15 @@ public final class CloneEngine {
             if (opts.iconBadgeNumber > 0) {
                 PngIcon.badge(img, opts.iconBadgeNumber);
             }
-            String entryName = "res/echoapp_icon.png";
+            // 0.27.9: nodpi directory so no density bucket scaling
+            // can shrink the whole-icon PNG; the repointed entry
+            // configs keep their own density, and the bitmap itself
+            // is 512px, scaled down to icon bounds by Android.
+            String entryName = "res/drawable-nodpi/echoapp_icon.png";
             int n = 2;
             while (allNames.contains(entryName)) {
-                entryName = "res/echoapp_icon" + (n++) + ".png";
+                entryName = "res/drawable-nodpi/echoapp_icon"
+                        + (n++) + ".png";
             }
             opts.iconFallbackResIds.addAll(manifestIconIds);
             opts.iconFallbackEntryName = entryName;
@@ -1240,7 +1313,7 @@ public final class CloneEngine {
      * Stage 23: when the adaptive-icon foreground (or a direct
      * launcher icon) is a pure vector and a replacement image was
      * picked, plan to repoint that drawable resource at a newly
-     * added PNG entry (res/echoapp_icon_fg.png) in resources.arsc.
+     * added PNG entry (res/drawable-nodpi/echoapp_icon_fg.png) in resources.arsc.
      * Monochrome parts are left alone (badge/tint still apply).
      * Best-effort: any failure leaves the vector in place and the
      * usual skipped-icon warning explains it.
@@ -1331,10 +1404,11 @@ public final class CloneEngine {
             // resource. (Duplicating the entry under a new id would
             // need a fuller resources.arsc rebuild.)
             scanVectorSharedRefs(inputs, opts, warnings);
-            String entryName = "res/echoapp_icon_fg.png";
+            String entryName = "res/drawable-nodpi/echoapp_icon_fg.png";
             int n = 2;
             while (allNames.contains(entryName)) {
-                entryName = "res/echoapp_icon_fg" + (n++) + ".png";
+                entryName = "res/drawable-nodpi/echoapp_icon_fg"
+                        + (n++) + ".png";
             }
             // 432px = 108dp adaptive canvas at xxxhdpi. Badge is
             // drawn into the replacement so badge+replace compose;
@@ -1457,10 +1531,19 @@ public final class CloneEngine {
                 && result.iconFallbackApplied == 0
                 && result.iconColorRefsRecolored == 0
                 && result.adaptiveBackgroundColorsRecolored == 0) {
-            result.warnings.add("No replaceable launcher icon bitmap was found, "
-                    + "so icon changes may not take effect. Adaptive icons whose "
-                    + "foreground/background are unresolved vector references "
-                    + "cannot be changed this way.");
+            if (opts.splitPart) {
+                // Language/abi/feature splits normally carry no
+                // launcher icon; the base part governs. A split
+                // that does carry an icon entry but could not be
+                // repointed warns from Arsc instead.
+                result.log.add("No launcher icon entry in this "
+                        + "split part; the base icon applies.");
+            } else {
+                result.warnings.add("No replaceable launcher icon bitmap was found, "
+                        + "so icon changes may not take effect. Adaptive icons whose "
+                        + "foreground/background are unresolved vector references "
+                        + "cannot be changed this way.");
+            }
         } else if (iconOpts && result.iconEntriesSkipped > 0) {
             result.warnings.add(result.iconEntriesSkipped
                     + " icon entr" + (result.iconEntriesSkipped == 1 ? "y" : "ies")
@@ -2146,10 +2229,16 @@ public final class CloneEngine {
                         || options.resolvedIconEntries.contains(name);
                 try {
                     if (!options.iconFallbackResIds.isEmpty()
-                            && options.iconFallbackPaths.contains(name)) {
+                            && options.iconFallbackPaths.contains(name)
+                            && lower.endsWith(".xml")) {
                         // Stage 29: whole-icon fallback repoints
                         // the manifest icon at a generated PNG;
-                        // this original layer no longer displays.
+                        // this original XML layer no longer displays.
+                        // Bitmap layers fall through and are still
+                        // processed below (0.27.9): if any config or
+                        // split table still resolves to a layer file,
+                        // it must show the edited icon at a sharp
+                        // size, never the original or a tiny stub.
                         result.iconEntriesReplaced++;
                         if (adaptivePart) result.adaptiveEntriesProcessed++;
                         current = original;

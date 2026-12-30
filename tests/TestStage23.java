@@ -346,7 +346,7 @@ public class TestStage23 {
         // at the generated PNG, bypassing every layer.
         check(rr.iconFallbackApplied >= 1,
                 "whole-icon fallback repointed manifest icon");
-        byte[] fgPng = entry(replApk, "res/echoapp_icon.png");
+        byte[] fgPng = entry(replApk, "res/drawable-nodpi/echoapp_icon.png");
         check(fgPng != null && PngIcon.isPng(fgPng),
                 "fallback PNG entry added");
         check(Arrays.equals(entry(obfuscated, "res/drawable/b.xml"),
@@ -357,7 +357,7 @@ public class TestStage23 {
         Map<Integer, List<String>> paths = Arsc.filePathsForResIds(
                 entry(replApk, "resources.arsc"), iconIds);
         check(paths.values().toString()
-                        .contains("res/echoapp_icon.png"),
+                        .contains("res/drawable-nodpi/echoapp_icon.png"),
                 "manifest icon ids now resolve to fallback PNG: "
                         + paths);
         check(rr.iconProcessedNames.contains("res/drawable/b.xml"),

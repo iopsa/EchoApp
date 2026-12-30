@@ -897,7 +897,26 @@ final class PngIcon {
     /** Apply icon options to one icon PNG; returns new PNG bytes. */
     static byte[] process(byte[] originalPng, CloneOptions opts, Image replacement) throws IOException {
         Image img = decode(originalPng);
-        if (replacement != null) img = resizeCover(replacement, img.w, img.h);
+        if (replacement != null) {
+            // 0.27.9: never shrink the picked image to a tiny stub
+            // entry. Split/base APKs often carry placeholder icon
+            // entries of a few pixels (real densities live in a
+            // density split); resizing the replacement to the stub
+            // size produced the tiny blurred blob the installer
+            // showed for a Twitter split clone. Keep at least
+            // 256px on the short side (capped at 512 long side):
+            // Android scales the bitmap down to the icon bounds,
+            // which stays sharp, while a stub-size bitmap scaled
+            // up is a blur.
+            int w = img.w, h = img.h;
+            double scale = Math.max(1.0, 256.0 / Math.min(w, h));
+            scale = Math.min(scale, 512.0 / Math.max(w, h));
+            if (scale > 1.0) {
+                w = Math.max(1, (int) Math.round(w * scale));
+                h = Math.max(1, (int) Math.round(h * scale));
+            }
+            img = resizeCover(replacement, w, h);
+        }
         if (opts.iconGrayscale) grayscale(img);
         if (opts.iconTintRgb >= 0) tint(img, opts.iconTintRgb);
         if (opts.iconFlipHorizontal) flipHorizontal(img);

@@ -93,3 +93,16 @@ with zipfile.ZipFile("sample-identity-unsigned.apk", "a",
             z.writestr(name, data)
 print("identity fixture rebuilt")
 PY3
+
+# Stage 33 (0.27.9): Twitter-like split custom-icon fixture.
+# Base: adaptive icon (inset foreground + monochrome), obfuscated
+# resource names, tiny legacy stub mipmaps. Density split: no icon
+# in its manifest, xxhdpi/xxxhdpi icon configs in its own table.
+rm -rf twitlike-compiled twitlike-split-compiled && mkdir twitlike-compiled twitlike-split-compiled
+$AAPT2 compile --dir sample-twitlike/res -o twitlike-compiled/res.zip
+$AAPT2 link -o sample-twitlike-unsigned.apk -I "$ANDROID_JAR" \
+  --manifest sample-twitlike/AndroidManifest.xml twitlike-compiled/res.zip --emit-ids twitlike-ids.txt
+$AAPT2 compile --dir sample-twitlike-split/res -o twitlike-split-compiled/res.zip
+$AAPT2 link -o sample-twitlike-split-unsigned.apk -I "$ANDROID_JAR" \
+  --manifest sample-twitlike-split/AndroidManifest.xml twitlike-split-compiled/res.zip --stable-ids twitlike-ids.txt
+echo "twitlike split fixtures rebuilt"

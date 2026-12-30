@@ -5,7 +5,7 @@ app (or an APK file), give the clone a name and icon, and install it
 next to the original. Clones get their own package name
 (`<original>.echo1`, `.echo2`, ...) and are signed on the device.
 
-Current version: 0.27.8. Package: `echo.celestine.app`.
+Current version: 0.27.13. Package: `echo.celestine.app`.
 Android 7.0 (API 24) or newer, arm64-v8a devices.
 
 ## Install
@@ -35,6 +35,9 @@ SHA-256 checksum, and opens the installer.
   for an app, plus a per-clone log that explains what was changed.
 - Update clones when the original app gets a new version, reusing
   the saved options.
+- Export a built clone to `Documents/EchoApp/Apps` (a single
+  `.apk`, or one `.apks` bundle for split clones), and export a
+  diagnostic log to `Documents/EchoApp/file.log` from Settings.
 - Export/import clone records, clone bundles, and a full backup.
   The signing key can be exported as a password-protected file so
   clones stay updatable after reinstalling EchoApp or changing

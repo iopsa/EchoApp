@@ -186,6 +186,15 @@ public final class CloneOptions {
     /** Internal (iteration 1): names of those shared entries (cap 5). */
     public final List<String> vectorReplaceSharedNames = new ArrayList<>();
 
+    /** Manifest icon/roundIcon res ids of the BASE apk, supplied by
+     *  the caller so split parts (whose manifests usually declare
+     *  no icon) still repoint the same icon resource in their own
+     *  resources.arsc. Without this a density split keeps pointing
+     *  at the original icon entries and Android config selection
+     *  can pick those over the base fallback (0.27.9, Twitter
+     *  split clone showed a tiny blurred icon in the installer). */
+    public final Set<Integer> knownIconResIds = new HashSet<>();
+
     // --- Stage 29: whole-icon fallback ---
     /** Internal: manifest icon/roundIcon res ids repointed at the
      *  generated edited PNG when some icon layer form is unsupported
@@ -201,6 +210,12 @@ public final class CloneOptions {
     /** Internal: resolved icon entries bypassed by the fallback
      *  (counted processed, not skipped). */
     public final Set<String> iconFallbackPaths = new HashSet<>();
+    /** Internal (0.27.10): key names of the manifest icon entries
+     *  in the base table. Split tables may carry the same icon
+     *  under a different package byte or entry index (device log
+     *  2026-12-30: config.xxhdpi repoint missed), so Arsc also
+     *  matches fallback entries by type id + key name. */
+    public final Set<String> iconFallbackKeyNames = new HashSet<>();
     /** Internal: wrapper XML entries (inset/layer-list/...) whose
      *  referenced parts are processed; counted processed. */
     public final Set<String> iconWrapperPaths = new HashSet<>();
@@ -335,6 +350,7 @@ public final class CloneOptions {
             o.drawableReplacements.put(e.getKey(),
                     e.getValue() == null ? null : e.getValue().clone());
         }
+        o.knownIconResIds.addAll(knownIconResIds);
         o.splitPart = splitPart;
         o.mergeSplits = mergeSplits;
         o.splashColorRgb = splashColorRgb;
@@ -381,8 +397,10 @@ public final class CloneOptions {
         iconFallbackPngBytes = null;
         iconFallbackForms.clear();
         iconFallbackPaths.clear();
+        iconFallbackKeyNames.clear();
         iconWrapperPaths.clear();
         iconColorResIds.clear();
+        knownIconResIds.clear();
         splitPart = false;
         mergeSplits = false;
     }
@@ -410,6 +428,7 @@ public final class CloneOptions {
                 : nativeHooksMode;
         o.deviceAbi = deviceAbi;
         o.replacementIconPng = replacementIconPng;
+        o.knownIconResIds.addAll(knownIconResIds);
         o.iconTintRgb = iconTintRgb;
         o.iconGrayscale = iconGrayscale;
         o.iconRotateDegrees = iconRotateDegrees;

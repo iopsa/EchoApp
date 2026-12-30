@@ -20,7 +20,7 @@ BRIDGE_METHODS = [
     "scanOrphanClones","clearKeyWarning","applyImportedBackupKey",
     "clearPendingInstall","checkForUpdate","downloadUpdate","cancelOperation",
     "useExportableKey","useDeviceKey","canInstall","openInstallSettings",
-    "startupSplashDone",
+    "startupSplashDone","exportLog","exportApp",
 ]
 REQUIRED_DEX = [
     b"Lecho/celestine/app/MainActivity;",

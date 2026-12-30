@@ -106,10 +106,10 @@ public class TestStage29 {
                 "replacement+monochrome uses whole-icon fallback");
         check(rr.iconEntriesSkipped == 0,
                 "fallback: nothing skipped");
-        check(entry(insetRepl, "res/echoapp_icon.png") != null
-                && PngIcon.isPng(entry(insetRepl, "res/echoapp_icon.png")),
+        check(entry(insetRepl, "res/drawable-nodpi/echoapp_icon.png") != null
+                && PngIcon.isPng(entry(insetRepl, "res/drawable-nodpi/echoapp_icon.png")),
                 "fallback PNG entry added");
-        check(iconPaths(insetRepl).contains("res/echoapp_icon.png"),
+        check(iconPaths(insetRepl).contains("res/drawable-nodpi/echoapp_icon.png"),
                 "manifest icon+roundIcon resolve to fallback PNG: "
                         + iconPaths(insetRepl));
         check(rr.log.toString().contains("whole-icon fallback")

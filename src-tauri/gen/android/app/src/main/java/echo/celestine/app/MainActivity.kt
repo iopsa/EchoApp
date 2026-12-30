@@ -15,7 +15,8 @@ class MainActivity : TauriActivity() {
   private var splashView: NativeSplashView? = null
   private var splashWebView: WebView? = null
   private var splashDismissed = false
-  private var splashStartedAt = 0L
+  private var splashDismissScheduled = false
+  private var splashDismissGeneration = 0
 
   // Wry calls this from setWebView() during super.onCreate(), before
   // Rust loads the frontend URL. Attaching the JavascriptInterface
@@ -103,7 +104,6 @@ class MainActivity : TauriActivity() {
 
   private fun installNativeSplash() {
     if (splashOverlay != null) return
-    splashStartedAt = android.os.SystemClock.uptimeMillis()
     val decor = window.decorView as? ViewGroup ?: return
     val overlay = FrameLayout(this)
     // Transparent splash over a translucent window: the launcher
@@ -124,26 +124,44 @@ class MainActivity : TauriActivity() {
     // Safety cap only for a truly stuck bridge: preload of all
     // apps/icons normally finishes long before this, and Home
     // must not show before it does.
-    overlay.postDelayed({ dismissNativeSplash() }, 120000)
+    overlay.postDelayed({ dismissNativeSplash(force = true) }, 120000)
   }
 
-  /** Called from JS (via CloneBridge) once startup preload ends. */
-  fun dismissNativeSplash() {
+  /**
+   * Called from JS (via CloneBridge) once startup preload ends.
+   * The splash loop (jump in / hold / jump out / hold, 2.1 s) first
+   * moves to the whole logo from wherever it is -- at most 800 ms,
+   * never stopping separated -- then fades into Home. The 120 s
+   * safety cap passes force=true and dismisses immediately without
+   * waiting for the move, cancelling any scheduled dismiss.
+   */
+  @JvmOverloads
+  fun dismissNativeSplash(force: Boolean = false) {
     if (splashDismissed) return
+    if (!force && splashDismissScheduled) return
     val overlay = splashOverlay
     if (overlay == null) {
       splashDismissed = true
       splashWebView?.visibility = View.VISIBLE
       return
     }
-    // Let the single 900 ms jump/merge cycle finish; after that
-    // the logo already holds still, so dismiss as soon as preload
-    // is done -- no forced extra splash duration.
-    val elapsed = android.os.SystemClock.uptimeMillis() - splashStartedAt
-    val wait = 900L - elapsed
-    if (wait > 0) {
-      overlay.postDelayed({ dismissNativeSplash() }, wait)
-      return
+    if (!force) {
+      val wait = splashView?.beginFinish() ?: 0L
+      if (wait > 0) {
+        splashDismissScheduled = true
+        val generation = ++splashDismissGeneration
+        overlay.postDelayed({
+          if (generation == splashDismissGeneration) {
+            splashDismissScheduled = false
+            dismissNativeSplash(force = true)
+          }
+        }, wait)
+        return
+      }
+    } else {
+      // Invalidate any pending scheduled dismiss.
+      splashDismissGeneration++
+      splashDismissScheduled = false
     }
     splashDismissed = true
     splashWebView?.visibility = View.VISIBLE

@@ -98,6 +98,7 @@ import javax.security.auth.x500.X500Principal;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 
+import echo.celestine.app.engine.ApksExport;
 import echo.celestine.app.engine.AppListLogic;
 import echo.celestine.app.engine.CloneBundle;
 import echo.celestine.app.engine.CloneEngine;
@@ -1079,6 +1080,320 @@ public class CloneBridge {
     }
 
     /** Storage panel data + pending-op notice + install permission. */
+    /** Export log (0.27.9): write exactly
+     *  Documents/EchoApp/file.log in public storage, overwriting the
+     *  previous export (never file(1).log). API 29+ uses MediaStore
+     *  with RELATIVE_PATH (no storage permission); older Android
+     *  writes the same path directly under the legacy permission
+     *  declared with maxSdkVersion 28. On failure the error says so
+     *  plainly -- the log is never silently written elsewhere. */
+    @JavascriptInterface
+    public void exportLog(String callbackId, String text) {
+        startBridgeThread("echo-export-log", () -> {
+            try {
+                String body = (text == null ? "" : text).replace(
+                        "__ANDROID_VERSION__",
+                        Build.VERSION.RELEASE + " (API "
+                                + Build.VERSION.SDK_INT + ")");
+                byte[] bytes = body.getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8);
+                if (Build.VERSION.SDK_INT >= 29) {
+                    exportLogMediaStore(bytes);
+                } else {
+                    exportLogLegacy(bytes);
+                }
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("path", "Documents/EchoApp/file.log");
+                callback(callbackId, o);
+            } catch (Throwable e) {
+                callback(callbackId, error(
+                        "Log export failed: " + errMsg(e)));
+            }
+        });
+    }
+
+    private void exportLogMediaStore(byte[] bytes) throws Exception {
+        android.content.ContentResolver resolver =
+                activity.getContentResolver();
+        Uri collection = android.provider.MediaStore.Files
+                .getContentUri("external");
+        // Remove our previous export first so the new file keeps the
+        // exact name file.log instead of becoming file(1).log.
+        for (String rel : new String[]{"Documents/EchoApp",
+                "Documents/EchoApp/"}) {
+            try (android.database.Cursor c = resolver.query(collection,
+                    new String[]{android.provider.MediaStore.MediaColumns._ID},
+                    android.provider.MediaStore.MediaColumns.DISPLAY_NAME
+                            + "=? AND "
+                            + android.provider.MediaStore.MediaColumns.RELATIVE_PATH
+                            + "=?",
+                    new String[]{"file.log", rel}, null)) {
+                if (c != null) {
+                    while (c.moveToNext()) {
+                        Uri old = android.content.ContentUris
+                                .withAppendedId(collection, c.getLong(0));
+                        resolver.delete(old, null, null);
+                    }
+                }
+            } catch (Throwable ignored) { /* insert below still tried */ }
+        }
+        android.content.ContentValues values =
+                new android.content.ContentValues();
+        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                "file.log");
+        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                "text/plain");
+        values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                "Documents/EchoApp");
+        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = resolver.insert(collection, values);
+        if (uri == null) {
+            throw new java.io.IOException(
+                    "could not create Documents/EchoApp/file.log");
+        }
+        try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
+            if (out == null) {
+                throw new java.io.IOException(
+                        "could not open Documents/EchoApp/file.log");
+            }
+            out.write(bytes);
+        }
+        values.clear();
+        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+        resolver.update(uri, values, null, null);
+    }
+
+    private void exportLogLegacy(byte[] bytes) throws Exception {
+        if (activity.checkSelfPermission(
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            activity.runOnUiThread(() -> activity.requestPermissions(
+                    new String[]{android.Manifest.permission
+                            .WRITE_EXTERNAL_STORAGE}, 0xE109));
+            throw new java.io.IOException(
+                    "allow the storage permission, then tap Export log again");
+        }
+        File dir = new File(android.os.Environment
+                .getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOCUMENTS),
+                "EchoApp");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new java.io.IOException(
+                    "could not create Documents/EchoApp");
+        }
+        try (FileOutputStream out =
+                     new FileOutputStream(new File(dir, "file.log"))) {
+            out.write(bytes);
+        }
+    }
+
+    /** Export app (0.27.12): write one clone to
+     *  Documents/EchoApp/Apps/<Name>.apk (single part) or
+     *  <Name>.apks (base+split bundle), overwriting the previous
+     *  export of the same name. Same storage pattern as Export
+     *  log: MediaStore RELATIVE_PATH on API 29+ (no storage
+     *  permission), direct path under the legacy permission on
+     *  older Android. Streaming with progress; a large split
+     *  clone is never loaded into memory. Only the stored clone
+     *  APK files are exported -- no app data or key material. */
+    @JavascriptInterface
+    public void exportApp(String callbackId, String cloneName,
+                          String pathsJson) {
+        startBridgeThread("echo-export-app", () -> {
+            if (!claimBusy("export", callbackId)) return;
+            try {
+                org.json.JSONArray arr =
+                        new org.json.JSONArray(
+                                pathsJson == null ? "[]" : pathsJson);
+                List<File> parts = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    String path = arr.optString(i, "");
+                    if (path == null || path.trim().isEmpty()) continue;
+                    try {
+                        parts.add(managedCloneFile(path));
+                    } catch (Exception missing) {
+                        throw new Exception("Clone file missing. "
+                                + "Rebuild the clone first.");
+                    }
+                }
+                if (parts.isEmpty()) {
+                    throw new Exception("Clone file missing. "
+                            + "Rebuild the clone first.");
+                }
+                List<String> entryNames = new ArrayList<>();
+                if (parts.size() > 1) {
+                    // Order base first and name entries by split.
+                    SplitSet set = validateSplitSet(parts);
+                    parts = set.parts;
+                    for (int i = 0; i < parts.size(); i++) {
+                        entryNames.add(ApksExport.entryName(
+                                set.splitNames.get(i), i));
+                    }
+                }
+                String fileName = ApksExport.fileName(
+                        cloneName, parts.size());
+                long total = ApksExport.totalBytes(parts);
+                final List<File> exportParts = parts;
+                final List<String> exportEntries = entryNames;
+                int[] lastPct = {-1};
+                ApksExport.Progress progress = (done, all) -> {
+                    int pct = all > 0
+                            ? (int) Math.min(100, done * 100 / all) : 100;
+                    if (pct != lastPct[0]) {
+                        lastPct[0] = pct;
+                        progress(callbackId, pct, "Exporting…");
+                    }
+                };
+                progress(callbackId, 0, "Exporting…");
+                long written;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    written = exportAppMediaStore(fileName, out ->
+                            writeExport(exportParts, exportEntries,
+                                    out, progress));
+                } else {
+                    written = exportAppLegacy(fileName, out ->
+                            writeExport(exportParts, exportEntries,
+                                    out, progress));
+                }
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("path", "Documents/EchoApp/Apps/" + fileName);
+                o.put("fileName", fileName);
+                o.put("parts", exportParts.size());
+                o.put("bytes", written);
+                o.put("totalBytes", total);
+                callback(callbackId, o);
+            } catch (Throwable e) {
+                callback(callbackId, error(
+                        "Export failed: " + errMsg(e)));
+            } finally {
+                releaseBusy("export", callbackId);
+            }
+        });
+    }
+
+    private interface ExportWriter {
+        long write(OutputStream out) throws Exception;
+    }
+
+    private long writeExport(List<File> parts, List<String> entries,
+                             OutputStream out,
+                             ApksExport.Progress progress)
+            throws Exception {
+        if (parts.size() == 1) {
+            return ApksExport.copySingle(parts.get(0), out, progress);
+        }
+        return ApksExport.writeBundle(parts, entries, out, progress);
+    }
+
+    private long exportAppMediaStore(String fileName,
+                                     ExportWriter writer)
+            throws Exception {
+        android.content.ContentResolver resolver =
+                activity.getContentResolver();
+        Uri collection = android.provider.MediaStore.Files
+                .getContentUri("external");
+        // Remove our previous export first so the new file keeps
+        // the exact name instead of becoming Name(1).apks.
+        for (String rel : new String[]{"Documents/EchoApp/Apps",
+                "Documents/EchoApp/Apps/"}) {
+            try (android.database.Cursor c = resolver.query(collection,
+                    new String[]{android.provider.MediaStore
+                            .MediaColumns._ID},
+                    android.provider.MediaStore.MediaColumns.DISPLAY_NAME
+                            + "=? AND "
+                            + android.provider.MediaStore.MediaColumns
+                                    .RELATIVE_PATH + "=?",
+                    new String[]{fileName, rel}, null)) {
+                if (c != null) {
+                    while (c.moveToNext()) {
+                        Uri old = android.content.ContentUris
+                                .withAppendedId(collection, c.getLong(0));
+                        resolver.delete(old, null, null);
+                    }
+                }
+            } catch (Throwable ignored) { /* insert still tried */ }
+        }
+        android.content.ContentValues values =
+                new android.content.ContentValues();
+        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                fileName);
+        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                fileName.endsWith(".apks")
+                        ? "application/octet-stream"
+                        : "application/vnd.android.package-archive");
+        values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                "Documents/EchoApp/Apps");
+        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = resolver.insert(collection, values);
+        if (uri == null) {
+            throw new java.io.IOException("could not create "
+                    + "Documents/EchoApp/Apps/" + fileName);
+        }
+        long written;
+        try {
+            try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
+                if (out == null) {
+                    throw new java.io.IOException("could not open "
+                            + "Documents/EchoApp/Apps/" + fileName);
+                }
+                written = writer.write(out);
+            }
+        } catch (Throwable e) {
+            // Never leave a half-written export behind.
+            try { resolver.delete(uri, null, null); }
+            catch (Throwable ignored) {}
+            if (e instanceof Exception) throw (Exception) e;
+            throw new java.io.IOException(errMsg(e));
+        }
+        values.clear();
+        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+        resolver.update(uri, values, null, null);
+        return written;
+    }
+
+    private long exportAppLegacy(String fileName, ExportWriter writer)
+            throws Exception {
+        if (activity.checkSelfPermission(
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            activity.runOnUiThread(() -> activity.requestPermissions(
+                    new String[]{android.Manifest.permission
+                            .WRITE_EXTERNAL_STORAGE}, 0xE109));
+            throw new java.io.IOException(
+                    "allow the storage permission, then tap Export app again");
+        }
+        File dir = new File(new File(android.os.Environment
+                .getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOCUMENTS),
+                "EchoApp"), "Apps");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new java.io.IOException(
+                    "could not create Documents/EchoApp/Apps");
+        }
+        File dest = new File(dir, fileName);
+        File temp = new File(dir, fileName + ".tmp-"
+                + java.util.UUID.randomUUID());
+        long written;
+        try {
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                written = writer.write(out);
+            }
+            if (dest.exists() && !dest.delete()) {
+                throw new java.io.IOException(
+                        "could not replace " + fileName);
+            }
+            if (!temp.renameTo(dest)) {
+                throw new java.io.IOException(
+                        "could not save " + fileName);
+            }
+        } finally {
+            deleteQuietly(temp);
+        }
+        return written;
+    }
+
     @JavascriptInterface
     public void storageInfo(String callbackId) {
         startBridgeThread("echo-storage", () -> {
@@ -4292,6 +4607,14 @@ public class CloneBridge {
                 String label = cloneName.trim();
                 ParsedOptions parsed = parseOptions(optionsJson, label);
                 CloneOptions opts = parsed.opts;
+                // 0.27.9: split manifests usually declare no icon,
+                // so their resource tables kept pointing at the
+                // original icon entries while only the base was
+                // repointed at the custom icon. Carry the base
+                // manifest icon ids into every part (forSplit
+                // copies them) so each part repoints its own table.
+                opts.knownIconResIds.addAll(
+                        CloneEngine.manifestIconResIds(baseInput));
                 // Preset safety net (privacy): if the UI named the
                 // privacy preset but did not translate its sensitive
                 // permission removal, apply it here from the source
@@ -4353,7 +4676,9 @@ public class CloneBridge {
                         + shortFingerprint(cert) + "), certificate "
                         + "valid until " + cert.getNotAfter() + ".");
                 if (lastKeyWarning != null) {
-                    warnings.put(lastKeyWarning);
+                    // Log only: repeating the device-key fallback
+                    // as a toast on every clone buried the screen
+                    // (device screenshot 2026-12-30).
                     log.put("Signing key notice: " + lastKeyWarning);
                 }
                 for (String w : parsed.warnings) warnings.put(w);
@@ -4845,6 +5170,17 @@ public class CloneBridge {
             Bitmap src = BitmapFactory.decodeByteArray(originalWebp, 0, originalWebp.length);
             if (src == null) return null;
             int w = src.getWidth(), h = src.getHeight();
+            if (replacementPng != null) {
+                // 0.27.9: same anti-stub rule as the PNG path; a
+                // tiny placeholder entry must not shrink the
+                // picked image into a blurred blob.
+                double scale = Math.max(1.0, 256.0 / Math.min(w, h));
+                scale = Math.min(scale, 512.0 / Math.max(w, h));
+                if (scale > 1.0) {
+                    w = Math.max(1, (int) Math.round(w * scale));
+                    h = Math.max(1, (int) Math.round(h * scale));
+                }
+            }
             Bitmap work = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(work);
             Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);

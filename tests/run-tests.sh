@@ -35,7 +35,14 @@ cp "$OUT/stage23/stage23-replace.apk" sample-stage23-replace.apk
 "$JAVA" -cp "$OUT" TestStage30
 "$JAVA" -cp "$OUT" TestStage31
 "$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage32 sample-identity-unsigned.apk sample-adaptive-unsigned.apk "$OUT/stage32" test.p12
+"$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage33 sample-twitlike-unsigned.apk sample-twitlike-split-unsigned.apk "$OUT/stage33" test.p12
+"$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage34 sample-twitlike-unsigned.apk sample-twitlike-split-unsigned.apk sample-split-unsigned.apk "$OUT/stage34" test.p12
+"$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage35 sample-adaptive-unsigned.apk sample-twitlike-unsigned.apk "$OUT/stage35" test.p12
+"$JAVA" -cp "$OUT" TestStage36 sample-unsigned.apk sample-split-unsigned.apk "$OUT/stage36"
+"$JAVA" -cp "$OUT" TestStage37
 node test-rules.js
 node test-device-feedback.js
 node test-update.js
+node test-export-log.js
+node test-toast-short.js
 echo "ALL JVM TESTS PASSED"

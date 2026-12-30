@@ -257,6 +257,7 @@ const BRIDGE_TIMEOUTS_MS = {
   selectInstalledApp: 1800000, // copying base + splits (free-space capped)
   pickApk: 2400000, // user picker time + copying picked parts
   installClone: 1800000, // writing parts + 15 min session confirmation
+  exportApp: 1800000, // streaming a large split clone to Documents
   exportCloneData: 1500000, // one 15 min run-as leg + validate/copy
   importCloneData: 3300000, // backup + import + rollback run-as legs
   exportCloneBundle: 3600000, importCloneBundle: 3600000,
@@ -513,7 +514,10 @@ function toast(message) {
     const key = part.trim().toLowerCase();
     if (!key || seen.has(key)) return false;
     seen.add(key); return true;
-  }).join(" ").slice(0, 700);
+  }).join(" ");
+  // Toasts stay short (user decision): detail belongs in the
+  // clone Log, never a wall of engine warnings on screen.
+  if (text.length > 160) text = text.slice(0, 157).trimEnd() + "…";
   el.textContent = text;
   el.hidden = false;
   if (toastTimer) clearTimeout(toastTimer);
@@ -531,8 +535,25 @@ function capLog(lines) {
   });
 }
 let currentLogClone = null;
+// Mirror of ApksExport.fileName for the hint text only; the
+// bridge returns the actual saved path for the toast.
+function exportAppFileName(c) {
+  const parts = (c.paths || [c.path]).filter(Boolean).length;
+  let name = String(c.name || "Clone")
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ").trim()
+    .replace(/^[.-]+|[.-]+$/g, "").trim();
+  if (name.length > 80) name = name.slice(0, 80).trim();
+  if (!name) name = "Clone";
+  return name + (parts > 1 ? ".apks" : ".apk");
+}
 function showCloneLog(c) {
   currentLogClone = c;
+  const exportStatus = $("log-export-app-status");
+  if (exportStatus) {
+    exportStatus.textContent =
+      "Saves to Documents/EchoApp/Apps/" + exportAppFileName(c);
+  }
   const saveBtn = $("log-save-rule");
   if (saveBtn) {
     const canSave = !!(c.originalPackage && c.options);
@@ -1014,7 +1035,10 @@ $("create-clone").addEventListener("click", async () => {
         const saved = save(list);
         const saveNote = saved ? saveWarningText(r.packageName)
           : " Warning: record not saved (storage full).";
-        if (r.warnings && r.warnings.length) toast(r.warnings.join(" "));
+        if (r.warnings && r.warnings.length) {
+          toast((editRecord ? "Clone updated." : "Clone created.")
+            + " See Log for warnings.");
+        }
         $("create-status").textContent = (editRecord ? "Clone updated. " : "Clone created. ") + "Opening installer…" + saveNote;
         setLoading("Opening installer…", r.splitCount
           ? "Installing base + " + r.splitCount + " parts. Confirm install."
@@ -1459,7 +1483,7 @@ async function updateClones(records) {
   // the previous source's label/package/options still showing.
   clearCreateSource("Update done.");
   await checkCloneUpdates();
-  const warnText = warnings.length ? " " + warnings.join(" ") : "";
+  const warnText = warnings.length ? " See Log for warnings." : "";
   if (opened) {
     toast("Updated " + done + " of " + total + " confirmed. "
       + INSTALL_OPENED_NOTE
@@ -1687,6 +1711,19 @@ function renderClones() {
     const top = document.createElement("div");
     top.className = "clone-top";
     top.append(icon, meta);
+    // Tap the card head for clone detail (log + Export app);
+    // the card itself keeps at most two action buttons.
+    top.setAttribute("role", "button");
+    top.setAttribute("tabindex", "0");
+    top.setAttribute("aria-label",
+      "Clone detail " + c.name + " #" + c.number);
+    top.addEventListener("click", () => { if (!busy) showCloneLog(c); });
+    top.addEventListener("keydown", e => {
+      if ((e.key === "Enter" || e.key === " ") && !busy) {
+        e.preventDefault();
+        showCloneLog(c);
+      }
+    });
     li.appendChild(top);
     const actions = document.createElement("div");
     actions.className = "clone-actions";
@@ -1800,7 +1837,7 @@ const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
 // Cache hits completed synchronously and loadIcon's isConnected guard
 // discarded the icon, leaving letters. Rows are now appended first.
 // Cache is versioned and failures/invalid URIs are never cached.
-const ICON_CACHE_VERSION = "v2-0.27.8";
+const ICON_CACHE_VERSION = "v2-0.27.13";
 try {
   if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
     iconCacheJs.clear();
@@ -1817,6 +1854,62 @@ function iconDiagText() {
     + ", not shown " + iconDiagnostics.uiFail
     + (iconDiagnostics.lastFailures.length ? ". Last: " + iconDiagnostics.lastFailures.slice(-3).join("; ") : ".");
 }
+// Export log (0.27.9): plain-text diagnostics for Settings > Export
+// log. Whitelisted fields only -- never options data URIs, paths to
+// signing material, passwords, tokens, or private keys. Log lines
+// that mention secrets are redacted defensively.
+// EXPORT_LOG_BEGIN
+function buildExportLogText(records, iconDiag, exportedAt, echoVersion) {
+  const secretRe = /(password|passwd|token|private[_ ]?key|keystore|secret|BEGIN [A-Z ]*KEY)/i;
+  const clean = v => {
+    const t = String(v == null ? "" : v).replace(/[\r\n]+/g, " ").trim();
+    return secretRe.test(t) ? "[redacted]" : t;
+  };
+  const lines = [];
+  lines.push("EchoApp log");
+  lines.push("EchoApp version: " + clean(echoVersion || "unknown"));
+  lines.push("Exported: " + clean(exportedAt || ""));
+  lines.push("Android: __ANDROID_VERSION__");
+  lines.push(clean(iconDiag || "Icon log: none."));
+  lines.push("");
+  const list = Array.isArray(records) ? records : [];
+  lines.push("Clones: " + list.length);
+  if (!list.length) lines.push("No clones saved yet.");
+  list.forEach(c => {
+    if (!c || typeof c !== "object") return;
+    lines.push("");
+    lines.push("=== " + clean(c.name || c.pkg || "Clone")
+      + " #" + (Number.isFinite(c.number) ? c.number : 1) + " ===");
+    lines.push("Clone package: " + clean(c.pkg));
+    lines.push("Original package: " + clean(c.originalPackage));
+    lines.push("Source version: " + clean(c.sourceVersionName)
+      + (c.sourceVersionCode ? " (" + c.sourceVersionCode + ")" : ""));
+    lines.push("Status: " + clean(c.status || "unknown")
+      + (c.incomplete ? " (incomplete)" : ""));
+    const parts = Number.isFinite(c.splitCount) ? c.splitCount + 1 : 1;
+    lines.push("Split parts: " + parts
+      + (Array.isArray(c.splitNames) && c.splitNames.length
+        ? " (" + c.splitNames.map(clean).join(", ") + ")" : ""));
+    if (c.created) lines.push("Created: " + clean(c.created));
+    if (c.updated) lines.push("Updated: " + clean(c.updated));
+    if (c.signerFingerprint) {
+      lines.push("Signer fingerprint: " + clean(c.signerFingerprint));
+    }
+    const o = (c.options && typeof c.options === "object") ? c.options : {};
+    lines.push("Custom icon: "
+      + (o.usePickedIcon || o.replacementIconDataUri ? "yes" : "no")
+      + (o.mergeSplits ? ", merge splits: yes" : "")
+      + (o.preset ? ", preset: " + clean(o.preset) : ""));
+    if (c.lastFailure) lines.push("Last failure: " + clean(c.lastFailure));
+    lines.push("--- Log ---");
+    const log = Array.isArray(c.log) ? c.log : [];
+    if (!log.length) lines.push("(no log lines)");
+    log.forEach(l => lines.push(clean(l)));
+  });
+  lines.push("");
+  return lines.join("\n");
+}
+// EXPORT_LOG_END
 function updateIconDiagnostics() {
   const el = document.getElementById("icon-diagnostics");
   if (el) el.textContent = iconDiagText();
@@ -1947,7 +2040,7 @@ function applyPicked(r) {
     : (r.splitCount
       ? "Split app: base + " + r.splitCount + " part(s), installed together."
       : "Source ready.");
-  if (sourceWarnings.length) toast(sourceWarnings.join(" "));
+  if (sourceWarnings.length) toast("Source ready. See status for warnings.");
   pkgEdited = false;
   preview();
   autoCloneNumber(r.packageName).then(n => {
@@ -2316,7 +2409,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.8",
+  currentVersion: "0.27.13",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -4417,6 +4510,23 @@ async function refreshStoragePanel() {
     }
   } catch (e) { /* preview */ }
 }
+$("log-export").addEventListener("click", async () => {
+  const status = $("log-export-status");
+  try {
+    const text = buildExportLogText(load(), iconDiagText(),
+      new Date().toISOString(), UPDATE_INFO.currentVersion);
+    const r = await bridgeCall("exportLog", text);
+    const msg = r && r.ok
+      ? "Log saved to Documents/EchoApp/file.log."
+      : friendlyError(r && r.error ? r.error : "Export failed.");
+    if (status) status.textContent = msg;
+    toast(msg);
+  } catch (e) {
+    const msg = friendlyError(e);
+    if (status) status.textContent = msg;
+    toast(msg);
+  }
+});
 $("storage-cleanup").addEventListener("click", async () => {
   const choice = await choiceDialog("Clean orphan temp files?",
     "Deletes temp files only. Clones stay.",
@@ -4984,6 +5094,36 @@ $("full-backup-export").addEventListener("click", async () => {
     } catch (e) { toast(friendlyError(e)); }
   });
 })();
+$("log-export-app").addEventListener("click", async () => {
+  const c = currentLogClone;
+  if (!c || busy) return;
+  const status = $("log-export-app-status");
+  const paths = (c.paths || [c.path]).filter(Boolean);
+  if (!paths.length) {
+    const msg = "Clone file missing. Rebuild the clone first.";
+    if (status) status.textContent = msg;
+    toast(msg);
+    return;
+  }
+  closeLogModal();
+  try {
+    const result = await withLoading("Exporting app…",
+      "Saving " + exportAppFileName(c) + ".", async () => {
+        const r = await bridgeCallP("exportApp", pr =>
+          setLoading("Exporting app…", pr.label || "Exporting…",
+            { pct: pr.pct || 0,
+              label: Math.round(pr.pct || 0) + "%" }),
+          c.name || "Clone", JSON.stringify(paths));
+        const msg = r && r.ok
+          ? "Saved to " + r.path + "."
+          : friendlyError(r && r.error ? r.error : "Export failed.");
+        toast(msg);
+      });
+    if (result && result.skipped) toast("Please wait.");
+  } catch (e) {
+    toast(friendlyError(e));
+  }
+});
 $("log-copy").addEventListener("click", async () => {
   const text = $("log-body").textContent || "";
   try {
@@ -5154,14 +5294,12 @@ checkCloneUpdates(); // pill badge count on startup, before opening Cloned
 // preloaded and cached, then fades into the app (or setup gate).
 // No short race: Home must not appear with icons still loading.
 (async () => {
-  const started = Date.now();
   try {
     await preloadAppsAndIcons();
   } catch (e) { /* enter app; Apps can reload */ }
-  const wait = Math.max(0, 900 - (Date.now() - started));
-  if (wait) await new Promise(resolve => setTimeout(resolve, wait));
-  // Native splash (installed before the first frame) fades out
-  // now that preload is done and the app UI is ready underneath.
+  // Native splash (installed before the first frame) loops jump
+  // in/out while preload runs; signal at once when done and native
+  // moves to the whole logo before fading into the ready UI.
   try {
     if (window.LocalClone
         && typeof window.LocalClone.startupSplashDone === "function") {
