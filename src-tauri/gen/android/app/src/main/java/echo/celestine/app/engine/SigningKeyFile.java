@@ -66,6 +66,22 @@ public final class SigningKeyFile {
         return c.getTime();
     }
 
+    /**
+     * Device (AndroidKeyStore) certificate end, capped at 2049.
+     * Some phones' KeyStore cannot encode a post-2049 notAfter
+     * (UTCTime limit) and produce a certificate that already
+     * parses as expired, which forced the software-key fallback
+     * on the user's phone. 2049-12-31 is the last date every
+     * encoder handles. The software key keeps 2077 above.
+     * User decision 2026-12-30: "buat jadi 2049".
+     */
+    public static Date deviceValidityEnd() {
+        Calendar c = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        c.clear();
+        c.set(2049, Calendar.DECEMBER, 31, 23, 59, 59);
+        return c.getTime();
+    }
+
     /** True when the certificate is valid right now. */
     public static boolean isCurrentlyValid(X509Certificate cert) {
         if (cert == null) return false;

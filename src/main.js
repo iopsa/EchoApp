@@ -726,6 +726,9 @@ let selectedPermissions = new Set();
 let sourcePermissions = [];
 let keyFingerprint = "";
 let keyHasExportable = false;
+// Signing-key note from the bridge (e.g. software-key fallback).
+// Log only, never a toast (user decision 2026-12-30).
+let keyWarningNote = "";
 let showBundledRules = false;
 let stopAfterCurrent = false;
 let mirrorTimers = {};
@@ -1837,7 +1840,7 @@ const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
 // Cache hits completed synchronously and loadIcon's isConnected guard
 // discarded the icon, leaving letters. Rows are now appended first.
 // Cache is versioned and failures/invalid URIs are never cached.
-const ICON_CACHE_VERSION = "v2-0.27.13";
+const ICON_CACHE_VERSION = "v2-0.27.14";
 try {
   if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
     iconCacheJs.clear();
@@ -1859,7 +1862,8 @@ function iconDiagText() {
 // signing material, passwords, tokens, or private keys. Log lines
 // that mention secrets are redacted defensively.
 // EXPORT_LOG_BEGIN
-function buildExportLogText(records, iconDiag, exportedAt, echoVersion) {
+function buildExportLogText(records, iconDiag, exportedAt, echoVersion,
+    keyNote) {
   const secretRe = /(password|passwd|token|private[_ ]?key|keystore|secret|BEGIN [A-Z ]*KEY)/i;
   const clean = v => {
     const t = String(v == null ? "" : v).replace(/[\r\n]+/g, " ").trim();
@@ -1871,6 +1875,7 @@ function buildExportLogText(records, iconDiag, exportedAt, echoVersion) {
   lines.push("Exported: " + clean(exportedAt || ""));
   lines.push("Android: __ANDROID_VERSION__");
   lines.push(clean(iconDiag || "Icon log: none."));
+  if (keyNote) lines.push("Signing key note: " + clean(keyNote));
   lines.push("");
   const list = Array.isArray(records) ? records : [];
   lines.push("Clones: " + list.length);
@@ -2409,7 +2414,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.13",
+  currentVersion: "0.27.14",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -3114,7 +3119,10 @@ async function refreshKeyStatus() {
     keyMode = r.mode === "software" ? "software" : "device";
     keyFingerprint = r.fingerprint || "";
     keyHasExportable = !!r.hasExportableKey;
-    if (r.keyWarning) toast(r.keyWarning);
+    // No toast for key warnings: the persisted fallback note
+    // repeated on every open. It goes to the exported Log;
+    // real key errors still surface when cloning.
+    keyWarningNote = r.keyWarning ? String(r.keyWarning) : "";
   } catch (e) { /* preview: key info unavailable, cloning UI unaffected */ }
 }
 refreshKeyStatus();
@@ -4514,7 +4522,8 @@ $("log-export").addEventListener("click", async () => {
   const status = $("log-export-status");
   try {
     const text = buildExportLogText(load(), iconDiagText(),
-      new Date().toISOString(), UPDATE_INFO.currentVersion);
+      new Date().toISOString(), UPDATE_INFO.currentVersion,
+      keyWarningNote);
     const r = await bridgeCall("exportLog", text);
     const msg = r && r.ok
       ? "Log saved to Documents/EchoApp/file.log."

@@ -40,6 +40,7 @@ cp "$OUT/stage23/stage23-replace.apk" sample-stage23-replace.apk
 "$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage35 sample-adaptive-unsigned.apk sample-twitlike-unsigned.apk "$OUT/stage35" test.p12
 "$JAVA" -cp "$OUT" TestStage36 sample-unsigned.apk sample-split-unsigned.apk "$OUT/stage36"
 "$JAVA" -cp "$OUT" TestStage37
+"$JAVA" -cp "$OUT" TestStage38
 node test-rules.js
 node test-device-feedback.js
 node test-update.js

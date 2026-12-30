@@ -8702,7 +8702,8 @@ public class CloneBridge {
                             java.math.BigInteger.valueOf(1))
                     .setCertificateNotBefore(
                             SigningKeyFile.validityStart())
-                    .setCertificateNotAfter(SigningKeyFile.validityEnd())
+                    .setCertificateNotAfter(
+                            SigningKeyFile.deviceValidityEnd())
                     .build());
             gen.generateKeyPair();
             java.security.cert.Certificate created =
@@ -8710,12 +8711,14 @@ public class CloneBridge {
             if (!(created instanceof X509Certificate)
                     || !SigningKeyFile.isCurrentlyValid(
                             (X509Certificate) created)) {
+                // Log-only note (0.27.14): never toasted. The
+                // software key signs clones exactly the same.
                 throw new ExpiredKeyException(
                         "Device key certificate was encoded with an "
-                        + "expired date by this phone; falling back "
-                        + "to the exportable software key (valid "
-                        + "until 2077-12-31). The old device key "
-                        + "was left untouched.");
+                        + "expired date by this phone; using the "
+                        + "exportable software key (valid until "
+                        + "2077-12-31). The old device key was "
+                        + "left untouched.");
             }
         } catch (Throwable e) {
             try { ks.deleteEntry(newAlias); } catch (Throwable ignored) {}
@@ -8738,8 +8741,9 @@ public class CloneBridge {
                 cachedMode = null;
             }
             setKeyWarning("The old signing certificate was expired "
-                    + "and has been replaced with a new key valid "
-                    + "until 2077-12-31. New clones have a different "
+                    + "and has been replaced with a new device key "
+                    + "valid until 2049-12-31. New clones have a "
+                    + "different "
                     + "signature; clones made with the old key "
                     + "cannot be updated by them.");
         }
