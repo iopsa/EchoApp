@@ -77,14 +77,14 @@ check(html.includes('id="update-check"')
     && html.includes('id="update-download"')
     && html.includes('id="update-notes"'),
   "Updates card has check/download/notes");
-check(html.includes("Current version: 0.27.21"),
-  "card shows current version 0.27.21");
+check(html.includes("Current version: 0.27.22"),
+  "card shows current version 0.27.22");
 check(html.includes("Tap Check to look for a new version."),
   "plain wording: tap check for new version");
 check(js.includes('bridgeCall("checkForUpdate")')
     && js.includes('bridgeCallP("downloadUpdate"'),
   "bridge update calls wired with real progress");
-check(js.includes('currentVersion: "0.27.21"'), "JS version 0.27.21");
+check(js.includes('currentVersion: "0.27.22"'), "JS version 0.27.22");
 check(!js.includes("source: null"), "placeholder source removed");
 const bridge = fs.readFileSync(path.join(root,
   "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),
@@ -133,4 +133,11 @@ check(bridge.includes('progress(callbackId, pct,')
   "native download reports real byte progress");
 check(!js.includes('"Opening installer…"]);'),
   "no fake stage estimate for update download");
+// 0.27.22: verified download reused after cancelled installer.
+check(bridge.includes("Using downloaded update…")
+    && bridge.includes("reusableCachedUpdate(apkName"),
+  "cached update reused with clear status, no re-download");
+check(bridge.includes("cleanCachedUpdates(null)")
+    && bridge.includes("cachedHashName(apkName)"),
+  "stale cached update cleaned, verified hash recorded");
 console.log("UPDATE TESTS PASSED (" + n + " checks)");

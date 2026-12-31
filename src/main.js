@@ -2216,7 +2216,7 @@ const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
 // Cache hits completed synchronously and loadIcon's isConnected guard
 // discarded the icon, leaving letters. Rows are now appended first.
 // Cache is versioned and failures/invalid URIs are never cached.
-const ICON_CACHE_VERSION = "v2-0.27.21";
+const ICON_CACHE_VERSION = "v2-0.27.22";
 try {
   if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
     iconCacheJs.clear();
@@ -2783,7 +2783,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.21",
+  currentVersion: "0.27.22",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {

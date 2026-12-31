@@ -166,6 +166,63 @@ public final class UpdateLogic {
         return null;
     }
 
+    // --- Downloaded-update reuse (0.27.22) ---
+    // A verified download stays in files/updates with a sidecar
+    // "<apkName>.sha256" holding the hash that matched the
+    // release SHA256SUMS. Cancelling the installer and tapping
+    // again reuses that file only after its hash is recomputed
+    // and matches the sidecar; anything else downloads fresh.
+
+    public static String cachedHashName(String apkName) {
+        return isReleaseApkName(apkName) ? apkName + ".sha256" : null;
+    }
+
+    /** Strict sidecar parse: one bare SHA-256 hex line. */
+    public static String parseCachedHash(String text) {
+        if (text == null) return null;
+        String t = text.trim();
+        return SHA256_HEX.matcher(t).matches()
+                ? t.toLowerCase(Locale.US) : null;
+    }
+
+    /**
+     * Reuse decision, all conditions required: the cached file
+     * is exactly the requested release asset, its recomputed
+     * hash matches the recorded verified hash, and the archive
+     * is newer than the installed build.
+     */
+    public static boolean cachedReusable(String requestedApkName,
+            String cachedApkName, String cachedHashText,
+            String actualHash, long archiveVersionCode,
+            long currentVersionCode) {
+        if (!isReleaseApkName(requestedApkName)
+                || !requestedApkName.equals(cachedApkName)) {
+            return false;
+        }
+        String recorded = parseCachedHash(cachedHashText);
+        if (recorded == null || actualHash == null
+                || !recorded.equals(
+                        actualHash.trim().toLowerCase(Locale.US))) {
+            return false;
+        }
+        return archiveVersionCode > 0
+                && archiveVersionCode > currentVersionCode;
+    }
+
+    /**
+     * A cached update at or below the installed version is
+     * stale (the update landed, or a newer build was installed
+     * another way) and must be deleted, never offered again.
+     * Unparseable names are stale too.
+     */
+    public static boolean cachedStale(String cachedApkName,
+                                      String currentVersion) {
+        String v = versionFromApkName(cachedApkName);
+        if (v == null) return true;
+        int cmp = compareVersions(v, currentVersion);
+        return cmp == Integer.MIN_VALUE || cmp <= 0;
+    }
+
     public static String apkNameForVersion(String version) {
         if (parseVersion(version) == null) return null;
         String v = version.trim();

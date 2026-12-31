@@ -47,7 +47,7 @@ for (const gone of ["Compatibility rules", "rules-search",
 }
 const settingsOrder = ["<strong>Theme</strong>", "<strong>Storage</strong>",
   "<strong>Log</strong>",
-  "<strong>Updates</strong>", "EchoApp 0.27.21"]
+  "<strong>Updates</strong>", "EchoApp 0.27.22"]
   .map(s => html.indexOf(s));
 check(settingsOrder.every((v, i) => v >= 0
     && (i === 0 || v > settingsOrder[i - 1])),

@@ -67,9 +67,9 @@ check(!html.includes("Full backup")
   "Full backup card and wiring removed, no dead buttons");
 check(src.includes('$("orphan-scan").after(btn)'),
   "shared-key reset anchored in Storage card");
-check(src.includes('currentVersion: "0.27.21"')
-    && html.includes("EchoApp 0.27.21"),
-  "version 0.27.21 in UI");
+check(src.includes('currentVersion: "0.27.22"')
+    && html.includes("EchoApp 0.27.22"),
+  "version 0.27.22 in UI");
 
 // --- Behaviour: log summary signing line ---
 function slice(from, to) {

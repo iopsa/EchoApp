@@ -2068,6 +2068,9 @@ public class CloneBridge {
      *  awaiting user confirmation recently. Surface a notice. */
     private void reconcileStartupState() {
         try {
+            // 0.27.22: drop a downloaded update that has landed
+            // (installed version reached it) so it never piles up.
+            cleanCachedUpdates(null);
             String pending = startupPendingSnapshot;
             if (pending != null) {
                 try {
@@ -2318,6 +2321,115 @@ public class CloneBridge {
         File dir = new File(activity.getFilesDir(), "updates");
         dir.mkdirs();
         return dir;
+    }
+
+    private static String sha256HexOfFile(File file) {
+        try (InputStream in = new java.io.FileInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) >= 0) digest.update(buf, 0, n);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest()) {
+                hex.append(String.format(Locale.US, "%02x", b));
+            }
+            return hex.toString();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static String readSmallTextFile(File file) {
+        try {
+            if (!file.isFile() || file.length() > 4096) return null;
+            byte[] data = java.nio.file.Files.readAllBytes(
+                    file.toPath());
+            return new String(data, "UTF-8");
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /**
+     * Keep at most one downloaded update: delete partials,
+     * orphan sidecars, anything at/below the installed version,
+     * and every cached APK except keepApkName (or the newest
+     * when keepApkName is null).
+     */
+    private void cleanCachedUpdates(String keepApkName) {
+        try {
+            File dir = updatesDir();
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            String keep = keepApkName;
+            if (keep == null) {
+                for (File f : files) {
+                    String name = f.getName();
+                    if (!f.isFile()
+                            || !UpdateLogic.isReleaseApkName(name)
+                            || UpdateLogic.cachedStale(name,
+                                    currentVersionName())) {
+                        continue;
+                    }
+                    if (keep == null || UpdateLogic.compareVersions(
+                            UpdateLogic.versionFromApkName(name),
+                            UpdateLogic.versionFromApkName(keep)) > 0) {
+                        keep = name;
+                    }
+                }
+            }
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String name = f.getName();
+                boolean keepFile = name.equals(keep)
+                        || name.equals(
+                                UpdateLogic.cachedHashName(keep));
+                if (!keepFile) deleteQuietly(f);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * The already-downloaded, already-verified update for
+     * apkName, or null. The file hash is recomputed and must
+     * match the sidecar recorded when SHA256SUMS verified it,
+     * and the archive must still be EchoApp newer than this
+     * build; any mismatch deletes the cache so the caller
+     * downloads fresh. No network is touched here.
+     */
+    private File reusableCachedUpdate(String apkName,
+                                      long expectedSize) {
+        File dir = updatesDir();
+        File apk = new File(dir, apkName);
+        File sidecar = new File(dir,
+                UpdateLogic.cachedHashName(apkName));
+        if (!apk.isFile() || apk.length() == 0
+                || apk.length() > UpdateLogic.MAX_APK_BYTES
+                || (expectedSize > 0
+                        && apk.length() != expectedSize)) {
+            deleteQuietly(apk);
+            deleteQuietly(sidecar);
+            return null;
+        }
+        PackageInfo archive = activity.getPackageManager()
+                .getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+        long archiveCode = archive == null ? 0
+                : Build.VERSION.SDK_INT >= 28
+                        ? archive.getLongVersionCode()
+                        : archive.versionCode;
+        boolean ok = archive != null
+                && activity.getPackageName().equals(
+                        archive.packageName)
+                && UpdateLogic.cachedReusable(apkName, apk.getName(),
+                        readSmallTextFile(sidecar),
+                        sha256HexOfFile(apk), archiveCode,
+                        currentVersionCode());
+        if (!ok) {
+            deleteQuietly(apk);
+            deleteQuietly(sidecar);
+            return null;
+        }
+        return apk;
     }
 
     private String currentVersionName() {
@@ -2590,6 +2702,24 @@ public class CloneBridge {
                 }
             });
             try {
+                // 0) Reuse a verified download for this exact
+                //    version (installer was cancelled last time):
+                //    hash re-checked locally, no network at all.
+                cleanCachedUpdates(apkName);
+                File cached = reusableCachedUpdate(apkName,
+                        expectedSize);
+                if (cached != null) {
+                    throwIfCancelled(callbackId);
+                    progress(callbackId, 88,
+                            "Using downloaded update…");
+                    progress(callbackId, 92, "Opening installer…");
+                    sessionStarted = true;
+                    List<File> oneCached = new ArrayList<>();
+                    oneCached.add(cached);
+                    installViaSession(oneCached, callbackId,
+                            "update", false, 92, 2);
+                    return;
+                }
                 progress(callbackId, 2, "Downloading…");
                 // 1) Checksum first: no expected hash, no download.
                 throwIfCancelled(callbackId);
@@ -2607,12 +2737,9 @@ public class CloneBridge {
                 // 2) Stream the APK to files/updates/*.part, capped
                 //    by the hard cap and by free space.
                 File dir = updatesDir();
-                File[] old = dir.listFiles();
-                if (old != null) {
-                    for (File f : old) {
-                        if (f.isFile()) deleteQuietly(f);
-                    }
-                }
+                // One stored update only; the reuse check above
+                // already removed an invalid cache for apkName.
+                cleanCachedUpdates(apkName);
                 long usable = dir.getUsableSpace();
                 long cap = UpdateLogic.MAX_APK_BYTES;
                 if (usable > 0) {
@@ -2715,6 +2842,18 @@ public class CloneBridge {
                     deleteQuietly(apk);
                     throw new Exception(
                             "Downloaded version is not newer than this one. Nothing was installed.");
+                }
+                // Record the verified hash beside the APK so a
+                // cancelled installer can reuse this download
+                // next tap without fetching it again.
+                try {
+                    java.nio.file.Files.write(new File(dir,
+                            UpdateLogic.cachedHashName(apkName))
+                            .toPath(),
+                            (expectedHash + "\n").getBytes("UTF-8"));
+                } catch (Throwable ignored) {
+                    // No sidecar = next tap downloads again;
+                    // never block this install over it.
                 }
                 // 5) PackageInstaller session (not ACTION_VIEW):
                 //    the system reports confirmation launched and

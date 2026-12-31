@@ -165,6 +165,57 @@ public class TestStage31 {
                 UpdateLogic.downloadUrl("v0.26.3", "SHA256SUMS")),
                 "download URL built and validated");
 
+        // Downloaded-update reuse (0.27.22): a verified cache is
+        // reused with no network; anything off downloads fresh.
+        String apk22 = "EchoApp-0.27.22-arm64-release.apk";
+        String cachedHash = "a".repeat(64);
+        check((apk22 + ".sha256").equals(
+                UpdateLogic.cachedHashName(apk22)),
+                "sidecar name beside cached APK");
+        check(UpdateLogic.cachedHashName("evil.apk") == null,
+                "no sidecar for non-release name");
+        check(cachedHash.equals(UpdateLogic.parseCachedHash(cachedHash + "\n")),
+                "sidecar cachedHash parsed");
+        check(UpdateLogic.parseCachedHash("junk") == null,
+                "sidecar junk rejected");
+        check(UpdateLogic.parseCachedHash(cachedHash + "  " + apk22) == null,
+                "sidecar with extra text rejected");
+        check(UpdateLogic.cachedReusable(apk22, apk22, cachedHash, cachedHash,
+                27022, 27021),
+                "valid cached update reused without network");
+        check(UpdateLogic.cachedReusable(apk22, apk22,
+                cachedHash.toUpperCase(java.util.Locale.US), cachedHash,
+                27022, 27021),
+                "sidecar cachedHash case-insensitive");
+        check(!UpdateLogic.cachedReusable(apk22, apk22, cachedHash,
+                "b".repeat(64), 27022, 27021),
+                "corrupt cached file not reused, downloads fresh");
+        check(!UpdateLogic.cachedReusable(apk22,
+                "EchoApp-0.27.23-arm64-release.apk", cachedHash, cachedHash,
+                27023, 27021),
+                "different version cache not reused");
+        check(!UpdateLogic.cachedReusable(apk22, apk22, null, cachedHash,
+                27022, 27021),
+                "missing sidecar not reused");
+        check(!UpdateLogic.cachedReusable(apk22, apk22, cachedHash, null,
+                27022, 27021),
+                "unreadable cached file not reused");
+        check(!UpdateLogic.cachedReusable(apk22, apk22, cachedHash, cachedHash,
+                27021, 27021),
+                "cached version not newer than installed not reused");
+        check(!UpdateLogic.cachedReusable(apk22, apk22, cachedHash, cachedHash,
+                0, 27021),
+                "unparseable archive not reused");
+        // Cleanup after the update lands.
+        check(UpdateLogic.cachedStale(apk22, "0.27.22"),
+                "cached update stale once installed");
+        check(UpdateLogic.cachedStale(apk22, "0.27.23"),
+                "cached update stale when newer build installed");
+        check(!UpdateLogic.cachedStale(apk22, "0.27.21"),
+                "cached update kept while still newer");
+        check(UpdateLogic.cachedStale("junk.apk", "0.27.21"),
+                "unparseable cache name cleaned");
+
         System.out.println("TestStage31 PASSED (" + n + " checks)");
     }
 }
