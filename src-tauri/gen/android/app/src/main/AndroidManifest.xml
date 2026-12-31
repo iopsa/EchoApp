@@ -12,7 +12,7 @@
          can be read to pick a clone source. Read locally only. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- Only for Export log on Android 9 and older, writing exactly
-         Documents/EchoApp/file.log. Android 10+ uses MediaStore and
+         Documents/EchoApp/EchoApp-<date>.log. Android 10+ uses MediaStore and
          needs no storage permission. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
@@ -25,8 +25,6 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
 
-    <!-- AndroidTV support -->
-    <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <application
         android:icon="@mipmap/ic_launcher"
@@ -44,8 +42,6 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-                <!-- AndroidTV support -->
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
 

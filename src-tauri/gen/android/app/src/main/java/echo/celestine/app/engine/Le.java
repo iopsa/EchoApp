@@ -29,10 +29,6 @@ final class Le {
                 | ((d[off + 2] & 0xff) << 16) | ((d[off + 3] & 0xff) << 24);
     }
 
-    static long u32(byte[] d, int off) {
-        return i32(d, off) & 0xffffffffL;
-    }
-
     static long i64(byte[] d, int off) {
         check(d, off, 8, "i64 read");
         long v = 0;

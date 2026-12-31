@@ -17,7 +17,7 @@ BRIDGE_METHODS = [
     "discardBundleImport","discardPendingBackupKey","cloneDataInfo","exportCloneData",
     "importCloneData","deleteCloneFiles","exportTextFile","importTextFile",
     "mirrorState","loadMirror","storageInfo","cleanupOrphans",
-    "scanOrphanClones","clearKeyWarning","applyImportedBackupKey",
+    "scanOrphanClones","applyImportedBackupKey",
     "clearPendingInstall","checkForUpdate","downloadUpdate","cancelOperation",
     "useExportableKey","useDeviceKey","useSharedKey","canInstall","openInstallSettings",
     "startupSplashDone","exportLog","exportApp",

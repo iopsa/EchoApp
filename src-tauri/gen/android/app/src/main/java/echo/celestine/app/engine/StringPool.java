@@ -236,11 +236,6 @@ final class StringPool {
         return i;
     }
 
-    /** Replace exact oldPkg and oldPkg + "." prefixed strings. Returns count changed. */
-    int renamePackage(String oldPkg, String newPkg) {
-        return renamePackageDeep(oldPkg, newPkg);
-    }
-
     /**
      * Stage 13 deeper package-reference rewriting. Rewrites exact
      * original-package occurrences in delimited contexts: whole string,
@@ -286,10 +281,6 @@ final class StringPool {
             indexCacheSize = -1;
         }
         return changed;
-    }
-
-    static String rewriteReference(String s, String oldPkg, String newPkg) {
-        return rewriteReference(s, oldPkg, newPkg, new int[1]);
     }
 
     /**

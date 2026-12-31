@@ -5,7 +5,7 @@ app (or an APK file), give the clone a name and icon, and install it
 next to the original. Clones get their own package name
 (`<original>.echo1`, `.echo2`, ...) and are signed on the device.
 
-Current version: 0.27.13. Package: `echo.celestine.app`.
+Current version: 0.27.21. Package: `echo.celestine.app`.
 Android 7.0 (API 24) or newer, arm64-v8a devices.
 
 ## Install

@@ -133,39 +133,6 @@ final class AdaptiveIcon {
             "http://schemas.android.com/apk/res/android";
 
     /**
-     * Color resource ids referenced as adaptive-icon background
-     * (<background android:drawable="@color/..."/>). Empty when the
-     * background is a bitmap/vector drawable instead.
-     */
-    static Set<Integer> backgroundColorResIds(byte[] axml) {
-        Set<Integer> out = new HashSet<>();
-        try {
-            if (axml == null || axml.length < 8 || Le.u16(axml, 0) != 0x0003) return out;
-            StringPool pool = null;
-            List<int[]> chunks = chunks(axml);
-            for (int[] chunk : chunks) {
-                if (chunk[2] == 0x0001 && pool == null) pool = StringPool.parse(axml, chunk[0]);
-            }
-            if (pool == null) return out;
-            for (int[] chunk : chunks) {
-                if (chunk[2] != 0x0102) continue;
-                String element = str(pool, Le.i32(axml, chunk[0] + 20));
-                if (!"background".equals(element)) continue;
-                for (int[] at : attributes(axml, chunk)) {
-                    String name = str(pool, at[2]);
-                    int dataType = axml[at[0] + 15] & 0xff;
-                    if ("drawable".equals(name) && dataType == 0x01
-                            && isAndroidAttr(pool, at[1])) {
-                        out.add(Le.i32(axml, at[0] + 16));
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return out;
-    }
-
-    /**
      * Stage 22: drawable resource ids referenced by an adaptive-icon
      * XML (<foreground>/<background>/<monochrome>) or any drawable XML
      * (layer-list items, bitmap src). Names are obfuscated in real
@@ -540,7 +507,6 @@ final class AdaptiveIcon {
             return null;
         }
     }
-
 
     /** Root element name of a binary XML drawable, or null. */
     static String rootElementName(byte[] axml) {

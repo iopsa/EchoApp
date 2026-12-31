@@ -5,7 +5,6 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.Intent;
-import android.content.IntentSender;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageInfo;
@@ -15,7 +14,6 @@ import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.ResolveInfo;
 import android.os.Bundle;
-import android.os.UserHandle;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
 import android.util.DisplayMetrics;
@@ -493,10 +491,6 @@ public class CloneBridge {
         }
     }
 
-    private boolean claimPending(String slot, String callbackId) {
-        return claimPending(slot, callbackId, slot);
-    }
-
     /** Claim a picker slot bound to an exact operation type
      *  (export vs import etc.): a result for the other operation
      *  can never consume this payload/password. */
@@ -543,13 +537,6 @@ public class CloneBridge {
     private String consumePendingOpType(String slot) {
         synchronized (pendingLock) {
             return pendingOpTypes.remove(slot);
-        }
-    }
-
-    private boolean pendingOwned(String slot, String callbackId) {
-        synchronized (pendingLock) {
-            return callbackId != null
-                    && callbackId.equals(pendingCallbackFor(slot));
         }
     }
 
@@ -2316,7 +2303,6 @@ public class CloneBridge {
         callback(callbackId, o);
     }
 
-
     // --- In-app update (0.26.0): GitHub Releases, user-tapped only ---
     //
     // The clone engine stays local. These two methods are the only
@@ -2765,19 +2751,6 @@ public class CloneBridge {
                 if (!sessionStarted) releaseBusy("update", callbackId);
             }
         });
-    }
-
-    @JavascriptInterface
-    public void clearKeyWarning(String callbackId) {
-        synchronized (keyLock) {
-            setKeyWarning(null);
-            try {
-                keyPrefs().edit().remove("keyWarning").commit();
-            } catch (Throwable ignored) {}
-        }
-        JSONObject o = new JSONObject();
-        try { o.put("ok", true); } catch (Throwable ignored) {}
-        callback(callbackId, o);
     }
 
     private static String datedName(String base, String ext) {
@@ -4413,7 +4386,6 @@ public class CloneBridge {
         });
     }
 
-
     /** Draw any icon drawable (adaptive/vector/bitmap/layer/inset)
      *  to a square bitmap. Adaptive icons are composed manually
      *  (background full-bleed + foreground in the 72/108 safe zone,
@@ -4913,12 +4885,6 @@ public class CloneBridge {
     private static long versionCodeOf(PackageInfo info) {
         if (Build.VERSION.SDK_INT >= 28) return info.getLongVersionCode();
         return info.versionCode;
-    }
-
-    @JavascriptInterface
-    public void createClone(String callbackId, String cloneName, int cloneNumber,
-                            String newPackage) {
-        createClone(callbackId, cloneName, cloneNumber, newPackage, null);
     }
 
     /** Create a clone with stage-7 options (JSON; see CloneOptions). */
@@ -8001,7 +7967,6 @@ public class CloneBridge {
             }
         });
     }
-
 
     /**
      * Delete EchoApp-managed clone APK files for a deleted record.

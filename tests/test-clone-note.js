@@ -62,8 +62,9 @@ check(filePaths.includes("Documents/EchoApp/Apps/"),
   "FileProvider can share Documents clone for install");
 check(bridge.includes("canonicalUnderManaged"),
   "managed paths accept internal + Documents roots");
-check(src.includes("rec.note && rec.note.options"),
-  "backup import falls back to note options");
+check(!src.includes("importRecordsPayload")
+    && src.includes("function noteOptions"),
+  "dead backup-import chain removed, note options kept");
 
 // --- Behaviour: real helpers ---
 const OPTION_WHITELIST = new Set(["versionName","nativeHooksMode",

@@ -503,26 +503,19 @@ window.__cloneCallback = (id, json) => {
 // it gets the full busy-guard budget.
 const BRIDGE_TIMEOUTS_MS = {
   getAppIcon: 60000, signingKeyInfo: 60000,
-  installedVersions: 60000, installedPackageNames: 60000, cloneDataInfo: 60000,
+  installedVersions: 60000, installedPackageNames: 60000, 
   listInstalledApps: 180000,
-  useExportableKey: 300000, useDeviceKey: 300000,
-  pickIcon: 900000, exportRecords: 900000, importRecords: 900000,
-  exportTextFile: 900000, importTextFile: 900000,
-  exportSigningKey: 900000, importSigningKey: 900000,
+  pickIcon: 900000,
   selectInstalledApp: 1800000, // copying base + splits (free-space capped)
   pickApk: 2400000, // user picker time + copying picked parts
   installClone: 1800000, // writing parts + 15 min session confirmation
   exportApp: 1800000, // streaming a large split clone to Documents
-  exportCloneData: 1500000, // one 15 min run-as leg + validate/copy
-  importCloneData: 3300000, // backup + import + rollback run-as legs
-  exportCloneBundle: 3600000, importCloneBundle: 3600000,
-  finalizeBundleImport: 900000, discardBundleImport: 300000,
   deleteCloneFiles: 300000,
   createClone: 3600000,
   mirrorState: 60000, loadMirror: 60000, storageInfo: 60000,
   cleanupOrphans: 300000, scanOrphanClones: 300000,
   scanInstalledClones: 120000, openInstalledApp: 60000,
-  clearKeyWarning: 60000, applyImportedBackupKey: 300000,
+
   clearPendingInstall: 60000,
   checkForUpdate: 60000,
   downloadUpdate: 1800000 // download + verify, slow networks
@@ -1003,7 +996,6 @@ let sourceMeta = null;
 let bundledRulesCache = null;
 let userRulesCacheKey = null;
 let userRulesCache = [];
-let sourceDrawables = [];
 let drawableReplacementMap = {};
 let splashImageDataUri = null;
 let splashColorRgbValue = -1;
@@ -1011,7 +1003,6 @@ let forceLocaleValue = "";
 let selectedPermissions = new Set();
 let sourcePermissions = [];
 let keyFingerprint = "";
-let keyHasExportable = false;
 // Signing-key note from the bridge (e.g. software-key fallback).
 // Log only, never a toast (user decision 2026-12-30).
 let keyWarningNote = "";
@@ -2225,7 +2216,7 @@ const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
 // Cache hits completed synchronously and loadIcon's isConnected guard
 // discarded the icon, leaving letters. Rows are now appended first.
 // Cache is versioned and failures/invalid URIs are never cached.
-const ICON_CACHE_VERSION = "v2-0.27.20";
+const ICON_CACHE_VERSION = "v2-0.27.21";
 try {
   if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
     iconCacheJs.clear();
@@ -2332,9 +2323,6 @@ function invalidateIconCache(pkg) {
   });
 }
 let iconObserver = null;
-// Bulk cloning selection (stage 14): packageName -> app row.
-let bulkSelectMode = false;
-const bulkSelected = new Map();
 
 // Reset every per-source clone option so choices made for the previous app
 // (splash image, version override, merge, locale, tint, edits, ...) never
@@ -2379,7 +2367,6 @@ function clearCreateSource(statusText) {
   sourceComponents = [];
   sourceColors = [];
   sourceStrings = [];
-  sourceDrawables = [];
   drawableReplacementMap = {};
   setSourceIcon(null, null);
   sourceMeta = null;
@@ -2438,9 +2425,7 @@ function applyPicked(r) {
   renderPermissions(r.permissions || []);
   renderComponents(r.components || []);
   renderResources(r.colors || [], r.strings || [], r);
-  renderIntentFilters(r.intentFilters || []);
   renderDrawables(r.drawables || [], r);
-  renderLocales(r.locales || [], r);
   // Compatibility rule (if any) presets the options; otherwise keep
   // the preset the user had selected. Manual changes override either.
   if (!applyRuleForSource(r)) applyPreset(currentPreset, true);
@@ -2493,7 +2478,7 @@ function preloadAppsAndIcons() {
               }
               iconDiagnostics.nativeFail++;
               iconDiagnostics.lastFailures.push(a.packageName + ": " + ((ir && ir.error) || "invalid icon data"));
-             
+
             } catch (e) { /* retry below */ }
             if (attempt < 2) {
               await new Promise(res => setTimeout(res, 500 * (attempt + 1)));
@@ -2555,7 +2540,6 @@ async function loadApps(force) {
     btn.disabled = false;
   }
 }
-
 
 // Stage 29: EchoApp and its clones never appear in Installed Apps
 // (cannot clone a clone). The bridge already filters self +
@@ -2675,7 +2659,7 @@ async function loadIcon(box, attempt) {
       if (!r || !r.ok || !cacheIcon(cacheKey, r.icon)) {
         iconDiagnostics.nativeFail++;
         iconDiagnostics.lastFailures.push(pkg + ": " + ((r && r.error) || "invalid icon data"));
-       
+
         throw new Error((r && r.error) || "Icon unavailable.");
       }
       iconDiagnostics.nativeOk++;
@@ -2683,7 +2667,7 @@ async function loadIcon(box, attempt) {
     }
     // Do not discard detached boxes: applying to the node is safe
     // even if its row is inserted a tick later.
-   
+
     const img = document.createElement("img");
     img.alt = "";
     img.src = uri;
@@ -2799,7 +2783,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.20",
+  currentVersion: "0.27.21",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -2868,26 +2852,13 @@ function pickUpdateAssets(assets) {
   }
   return { apk, sums };
 }
-function parseSha256Sums(text, fileName) {
-  if (typeof text !== "string" || typeof fileName !== "string") return null;
-  if (text.length > 65536) return null;
-  for (const line of text.split(/\r?\n/)) {
-    const t = line.trim();
-    if (!t || t.startsWith("#")) continue;
-    const m = t.match(/^([0-9a-fA-F]{64})[ \t]+\*?(\.\/)?(.+)$/);
-    if (m && m[3].trim() === fileName) return m[1].toLowerCase();
-  }
-  return null;
-}
 function formatUpdateSize(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
   return " (" + (bytes / 1048576).toFixed(1) + " MB)";
 }
 let updateState = null; // {latestVersion, apk, sums, debugBuild}
 // idle | checking | up-to-date | error | update-available | no-file
-let updateUiState = "idle";
 function setUpdateUiState(state, statusText) {
-  updateUiState = state;
   const btn = $("update-download");
   // Download appears only when a newer installable update exists.
   if (btn) btn.hidden = state !== "update-available" || !updateState;
@@ -3015,7 +2986,6 @@ try {
   $("update-download").addEventListener("click", downloadAppUpdate);
 } catch (e) { /* settings card must not stop the app */ }
 
-
 // --- Stage 7 clone options ---
 
 function collectOptions(num) {
@@ -3080,7 +3050,6 @@ function collectOptionsRaw(num) {
     forceLocale: forceLocaleValue || ""
   };
 }
-
 
 // Checked components survive search filtering (hidden rows keep their state).
 
@@ -3249,34 +3218,6 @@ $("icon-rotate").addEventListener("input", () => {
   drawIconPreview();
 });
 
-// Downscale a picked image before it is stored in a clone record, so update
-// options stay small enough for localStorage. Falls back to the original.
-function downscaleDataUri(uri, maxDim) {
-  return new Promise(resolve => {
-    if (!uri || uri.length < 60000) { resolve(uri); return; }
-    const img = new Image();
-    img.onload = () => {
-      try {
-        let dim = maxDim;
-        let out = uri;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const scale = Math.min(1, dim / Math.max(img.width, img.height, 1));
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-          out = canvas.toDataURL("image/png");
-          if (out.length <= MAX_STORED_IMAGE_CHARS) break;
-          dim = Math.round(dim / 2);
-        }
-        resolve(out.length < uri.length ? out : uri);
-      } catch (e) { resolve(uri); }
-    };
-    img.onerror = () => resolve(uri);
-    img.src = uri;
-  });
-}
-
 // 0.27.8: resize a picked icon to exactly 512px, losslessly.
 // Center-crop square (no distortion), downscale in halving steps
 // with high-quality smoothing (one coarse step aliases detail;
@@ -3358,7 +3299,6 @@ $("reset-icon").addEventListener("click", () => {
   updateOptionsSummary();
 });
 try { drawIconPreview(); } catch (e) { /* init must not stop script */ }
-
 
 // --- Stage 13: compatibility presets, resource editing, signing key ---
 // Advanced sections removed from UI; preset/rule/saved defaults still apply.
@@ -3544,7 +3484,6 @@ async function refreshKeyStatus() {
     const sharedBtn = $("use-shared-key");
     if (sharedBtn) sharedBtn.hidden = keyMode === "shared";
     keyFingerprint = r.fingerprint || "";
-    keyHasExportable = !!r.hasExportableKey;
     // No toast for key warnings: the persisted fallback note
     // repeated on every open. It goes to the exported Log;
     // real key errors still surface when cloning.
@@ -3552,7 +3491,6 @@ async function refreshKeyStatus() {
   } catch (e) { /* preview: key info unavailable, cloning UI unaffected */ }
 }
 refreshKeyStatus();
-
 
 // --- Stage 23: local compatibility rules, friendly errors, learn-from-log ---
 // Rules only preset file-level clone options EchoApp can honestly apply.
@@ -3754,12 +3692,6 @@ function allRules() {
       .map(r => sanitizeRule(r, "bundled")).filter(Boolean);
   }
   return bundledRulesCache.concat(loadUserRules());
-}
-function sameStringList(a, b) {
-  const left = Array.from(new Set(a || [])).sort();
-  const right = Array.from(new Set(b || [])).sort();
-  return left.length === right.length
-    && left.every((v, i) => v === right[i]);
 }
 // Keyword rules match a package segment, not any substring: the
 // pattern must equal a dot segment, start it (bank -> banking,
@@ -4256,302 +4188,18 @@ $("log-save-rule").addEventListener("click", async () => {
   if (saved) closeLogModal();
 });
 
-// --- Stage 14: bulk cloning, intent filters, drawables, records ---
-
-function updateBulkBar() { /* bulk selector UI removed 0.25.1 */ }
-// Options for one bulk clone from the shared preset. Permissions and
-// boot receivers come from the prepared source metadata (sel).
-function bulkOptions(preset, num, sel) {
-  const options = {
-    versionName: "", versionCode: -1, orientation: -2,
-    removePermissions: [], debuggable: null, hideFromLauncher: false,
-    allowBackup: null, largeHeap: null, usesCleartextTraffic: null,
-    resizeableActivity: null, hardwareAccelerated: null, supportsRtl: null,
-    extractNativeLibs: null, excludeFromRecents: null,
-    disableComponents: [], disableBootReceivers: false,
-    nativeHooksMode: preset === "safe" ? "full" : "essential",
-    replacementIconDataUri: "", usePickedIcon: false,
-    iconTintRgb: -1, iconGrayscale: false, iconRotateDegrees: 0,
-    iconFlipHorizontal: false, iconBadgeNumber: num,
-    preset, colorEdits: {}, stringEdits: {},
-    removeIntentFilters: [], removeDeepLinkFilters: false,
-    intentScheme: "", intentHost: "", drawableReplacements: {},
-    mergeSplits: false, splashColorRgb: -1, splashImageDataUri: "",
-    forceLocale: "",
-    ruleId: "", ruleName: "", slimClone: false,
-    minSdkOverride: -1, targetSdkOverride: -1, themeStyle: "",
-    shortcutAlias: false, hexReplacements: []
-  };
-  // A compatibility rule for this app wins over the shared bulk preset.
-  const bulkRule = matchRule(sel.packageName || "", sel);
-  if (bulkRule) {
-    options.ruleId = bulkRule.id;
-    options.ruleName = bulkRule.name;
-    options.preset = bulkRule.preset;
-    options.nativeHooksMode = bulkRule.nativeHooksMode;
-    options.mergeSplits = bulkRule.mergeAllowed === true;
-    options.slimClone = bulkRule.slimClone === true;
-    if (bulkRule.keepPermissions) options.removePermissions = [];
-    if (bulkRule.keepComponents) {
-      options.disableComponents = [];
-      options.disableBootReceivers = false;
-    }
-    preset = bulkRule.preset;
-  }
-  // Learned exact lists win over preset and keep flags: they are what
-  // previously worked (or was saved) for this exact app.
-  if (bulkRule && (bulkRule.removedPermissions || []).length) {
-    options.removePermissions = bulkRule.removedPermissions.slice();
-  }
-  if (bulkRule && (bulkRule.disabledComponents || []).length) {
-    options.disableComponents = bulkRule.disabledComponents.slice();
-    const bootKeys = (sel.components || [])
-      .filter(c => c.boot)
-      .map(c => c.key || ((c.type || "") + ":" + (c.name || "")));
-    options.disableBootReceivers = bootKeys.length > 0
-      && bootKeys.every(k => options.disableComponents.includes(k));
-  }
-  if ((preset === "minimal" || preset === "privacy")
-      && !(bulkRule && bulkRule.keepComponents)
-      && !(bulkRule && (bulkRule.disabledComponents || []).length)) {
-    options.disableBootReceivers = true;
-  }
-  if (preset === "privacy" && !(bulkRule && bulkRule.keepPermissions)
-      && !(bulkRule && (bulkRule.removedPermissions || []).length)) {
-    options.removePermissions = (sel.permissions || []).filter(
-      isSensitivePermission);
-    options.allowBackup = false;
-    options.usesCleartextTraffic = false;
-    options.debuggable = false;
-  }
-  return options;
-}
-
-// Intent-filter list (stage 14): checkbox = remove from clone.
-function renderIntentFilters(filters) { /* UI removed; defaults kept in state */ }
+// --- Drawables (UI removed; saved replacements still apply) ---
 
 // Drawable images UI removed; source values kept only so saved
 // drawable replacements from older clones still apply via the engine.
 function renderDrawables(drawables, meta) {
-  sourceDrawables = drawables || [];
   drawableReplacementMap = {};
-}
-
-// Clone records/bundle engine helpers remain for Full backup restore.
-
-// Force language / splash UI removed; saved options still apply via engine.
-function renderLocales(locales, meta) {}
-async function cloneDataDialog(c) {
-  try {
-    const result = await withLoading("Checking clone data…", c.name + " #" + c.number, async () => {
-      const info = await bridgeCall("cloneDataInfo", c.pkg);
-      if (!info.ok) { toast(friendlyError(info.error)); return; }
-      if (!info.canBackup) {
-        await choiceDialog("Clone data", info.message,
-          [{ label: "OK", value: "ok", primary: true }]);
-        return;
-      }
-      const scopeNote = "\nPrivate data only."
-        + (info.running ? "\nWarning: clone is running. Force-stop it first." : "");
-      const choice = await choiceDialog("Clone data", info.message + scopeNote, [
-        { label: "Cancel", value: null },
-        { label: "Import .tar…", value: "import" },
-        { label: "Export .tar…", value: "export", primary: true }
-      ]);
-      if (choice === "export") {
-        setLoading("Exporting clone data…", "Exporting data for " + c.name + " #" + c.number + ".");
-        const r = await bridgeCall("exportCloneData", c.pkg);
-        toast(r.ok ? r.message : friendlyError(r.error));
-      } else if (choice === "import") {
-        const sure = await choiceDialog("Import clone data?",
-          "Import data into " + c.name + " #" + c.number + "? Current data will be replaced. Force-stop clone first.",
-          [{ label: "Cancel", value: null },
-           { label: "Import", value: "yes", danger: true }]);
-        if (sure !== "yes") return;
-        setLoading("Importing clone data…", "Replacing data for " + c.name + " #" + c.number + ".");
-        const r = await bridgeCall("importCloneData", c.pkg);
-        toast(r.ok ? r.message : friendlyError(r.error));
-      }
-    });
-    if (result && result.skipped) toast("Please wait.");
-  } catch (e) { toast(friendlyError(e)); }
-}
-
-// Shared records import (JSON file or bundle), apkPaths optional.
-// Strict validation: a hand-edited or foreign file must not be able to plant
-// malformed records that later break rendering or updates.
-const OPTION_STRING_KEYS = ["versionName", "nativeHooksMode", "preset", "intentScheme", "intentHost", "forceLocale", "ruleId", "ruleName", "themeStyle"];
-const OPTION_NUMBER_KEYS = ["versionCode", "orientation", "iconTintRgb", "iconRotateDegrees", "iconBadgeNumber", "splashColorRgb", "minSdkOverride", "targetSdkOverride"];
-const OPTION_BOOL_KEYS = ["hideFromLauncher", "disableBootReceivers", "usePickedIcon",
-  "iconGrayscale", "iconFlipHorizontal", "removeDeepLinkFilters", "mergeSplits",
-  "slimClone", "shortcutAlias"];
-const OPTION_TRISTATE_KEYS = ["debuggable", "allowBackup", "largeHeap", "usesCleartextTraffic",
-  "resizeableActivity", "hardwareAccelerated", "supportsRtl", "extractNativeLibs", "excludeFromRecents"];
-const OPTION_STRING_ARRAY_KEYS = ["removePermissions", "disableComponents", "removeIntentFilters", "strippedImages"];
-function sanitizeImportedOptions(o) {
-  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
-  const clean = {};
-  OPTION_STRING_KEYS.forEach(k => { if (typeof o[k] === "string") clean[k] = o[k].slice(0, 500); });
-  OPTION_NUMBER_KEYS.forEach(k => { if (Number.isFinite(o[k])) clean[k] = o[k]; });
-  OPTION_BOOL_KEYS.forEach(k => { if (typeof o[k] === "boolean") clean[k] = o[k]; });
-  OPTION_TRISTATE_KEYS.forEach(k => { if (o[k] === null || typeof o[k] === "boolean") clean[k] = o[k]; });
-  OPTION_STRING_ARRAY_KEYS.forEach(k => {
-    if (Array.isArray(o[k])) clean[k] = o[k].filter(x => typeof x === "string").slice(0, 500).map(x => x.slice(0, 500));
-  });
-  ["colorEdits", "stringEdits"].forEach(k => {
-    if (o[k] && typeof o[k] === "object" && !Array.isArray(o[k])) {
-      clean[k] = {};
-      Object.keys(o[k]).slice(0, 500).forEach(name => {
-        if (typeof o[k][name] === "string") clean[k][name.slice(0, 200)] = o[k][name].slice(0, 2000);
-      });
-    }
-  });
-  clean.hexReplacements = [];
-  if (Array.isArray(o.hexReplacements)) {
-    o.hexReplacements.slice(0, 20).forEach(h => {
-      if (h && typeof h.entry === "string" && typeof h.find === "string"
-          && typeof h.replace === "string"
-          && h.entry.length <= 500 && !h.entry.startsWith("/")
-          && !h.entry.split("/").includes("..")
-          && /^[0-9a-fA-F]+$/.test(h.find) && /^[0-9a-fA-F]+$/.test(h.replace)
-          && h.find.length % 2 === 0 && h.find.length === h.replace.length
-          && h.find.length <= 8192) {
-        clean.hexReplacements.push({ entry: h.entry,
-          find: h.find.toLowerCase(), replace: h.replace.toLowerCase() });
-      }
-    });
-  }
-  const imageOk = v => typeof v === "string" && v.startsWith("data:image/")
-    && v.length <= MAX_STORED_IMAGE_CHARS;
-  const iconOk = v => typeof v === "string" && v.startsWith("data:image/")
-    && v.length <= MAX_ICON_IMAGE_CHARS;
-  clean.replacementIconDataUri = iconOk(o.replacementIconDataUri) ? o.replacementIconDataUri : "";
-  if (!clean.replacementIconDataUri) clean.usePickedIcon = false;
-  clean.splashImageDataUri = imageOk(o.splashImageDataUri) ? o.splashImageDataUri : "";
-  clean.drawableReplacements = {};
-  if (o.drawableReplacements && typeof o.drawableReplacements === "object"
-      && !Array.isArray(o.drawableReplacements)) {
-    Object.keys(o.drawableReplacements).slice(0, 100).forEach(name => {
-      if (imageOk(o.drawableReplacements[name]))
-        clean.drawableReplacements[name.slice(0, 300)] = o.drawableReplacements[name];
-    });
-  }
-  return clean;
-}
-function importRecordsPayload(content, apkPaths) {
-  let parsed;
-  try { parsed = JSON.parse(content); }
-  catch (e) { toast("Invalid JSON file."); return null; }
-  let incoming;
-  if (Array.isArray(parsed)) {
-    incoming = parsed;
-  } else if (parsed && typeof parsed === "object"
-      && (parsed.kind === "clone-records" || parsed.kind === "clone-bundle")
-      && Array.isArray(parsed.records)) {
-    if (parsed.version != null
-        && (!Number.isInteger(parsed.version) || parsed.version < 1
-          || parsed.version > 1)) {
-      toast("Unsupported backup version.");
-      return null;
-    }
-    incoming = parsed.records;
-  } else {
-    toast("Not an EchoApp backup.");
-    return null;
-  }
-  if (incoming.length > 500) {
-    toast("Too many records (" + incoming.length + "). Import stopped.");
-    return null;
-  }
-  const mode = "skip"; // Full backup restore keeps existing clones.
-  const list = load();
-  const seenInFile = new Set();
-  let added = 0, skipped = 0, overwritten = 0, invalid = 0, withApk = 0;
-  const keptBundlePkgs = []; // bundle APKs whose record was kept
-  incoming.forEach(rec => {
-    const valid = rec && typeof rec === "object" && !Array.isArray(rec)
-      && typeof rec.pkg === "string" && PKG_RE.test(rec.pkg)
-      && typeof rec.name === "string" && rec.name.trim() && rec.name.length <= 200
-      && (!rec.originalPackage || (typeof rec.originalPackage === "string" && PKG_RE.test(rec.originalPackage)))
-      && (rec.number == null || (Number.isInteger(rec.number) && rec.number >= 1 && rec.number <= MAX_CLONE_NUMBER))
-      && (rec.sourceVersionCode == null || (Number.isInteger(rec.sourceVersionCode) && rec.sourceVersionCode >= 0 && rec.sourceVersionCode <= 2100000000))
-      && (rec.splitCount == null || (Number.isInteger(rec.splitCount) && rec.splitCount >= 0 && rec.splitCount <= 63))
-      && (rec.sizeBytes == null || (Number.isFinite(rec.sizeBytes) && rec.sizeBytes >= 0));
-    if (!valid || seenInFile.has(rec.pkg)) { invalid++; return; }
-    seenInFile.add(rec.pkg);
-    const bundlePaths = apkPaths && Array.isArray(apkPaths[rec.pkg])
-      ? apkPaths[rec.pkg].map(x => typeof x === "string" ? x : "") : null;
-    const clean = {
-      name: rec.name.trim(),
-      number: Number.isInteger(rec.number) ? rec.number : 1,
-      pkg: rec.pkg,
-      label: (typeof rec.label === "string" && rec.label
-        && rec.label !== rec.name.trim() + " #" + (rec.number || 1)
-        ? rec.label : rec.name.trim()).slice(0, 200),
-      splitCount: Number.isInteger(rec.splitCount) ? rec.splitCount : 0,
-      sizeBytes: Number.isFinite(rec.sizeBytes) ? rec.sizeBytes : 0,
-      status: "imported",
-      created: (typeof rec.created === "string" && !Number.isNaN(Date.parse(rec.created)))
-        ? rec.created : new Date().toISOString(),
-      originalPackage: rec.originalPackage || "",
-      sourceVersionCode: Number.isInteger(rec.sourceVersionCode) ? rec.sourceVersionCode : 0,
-      sourceVersionName: typeof rec.sourceVersionName === "string" ? rec.sourceVersionName.slice(0, 100) : "",
-      splitNames: Array.isArray(rec.splitNames) ? rec.splitNames : undefined,
-      signerFingerprint: typeof rec.signerFingerprint === "string"
-        ? rec.signerFingerprint.slice(0, 200) : undefined,
-      options: sanitizeImportedOptions(rec.options
-        || (rec.note && rec.note.options)),
-      log: capLog(rec.log)
-    };
-    if (bundlePaths && bundlePaths.length) {
-      clean.path = bundlePaths.find(Boolean);
-      clean.paths = bundlePaths;
-      clean.splitCount = bundlePaths.length - 1;
-      clean.incomplete = bundlePaths.some(x => !x);
-    }
-    const idx = list.findIndex(c => c.pkg === clean.pkg);
-    if (idx >= 0) {
-      if (mode === "overwrite") {
-        if (!clean.path) {
-          clean.path = list[idx].path;
-          clean.paths = list[idx].paths;
-        }
-        list[idx] = clean;
-        overwritten++;
-        if (clean.path) withApk++;
-        if (bundlePaths && bundlePaths.some(Boolean)) keptBundlePkgs.push(clean.pkg);
-      } else {
-        skipped++;
-      }
-    } else {
-      list.push(clean);
-      added++;
-      if (clean.path) withApk++;
-      if (bundlePaths && bundlePaths.some(Boolean)) keptBundlePkgs.push(clean.pkg);
-    }
-  });
-  const saved = save(list);
-  renderClones();
-  badgeRecheckQueued = true; // runs after the import overlay closes
-  const summary = "Imported " + added + " new, " + skipped + " skipped"
-    + (invalid ? ", " + invalid + " invalid" : "") + "."
-    + (saved ? saveWarningText()
-      : " Warning: not saved (storage full). Lost on restart.");
-  return { summary, added, overwritten, skipped, invalid, withApk, saved,
-    keptBundlePkgs };
 }
 
 // Full backup removed in 0.27.19 (user choice): shared key
 // needs no backup, clones recover via detection + stamp,
 // clone files live in Documents/EchoApp/Apps.
 
-// --- Loop round 2 iteration 1: storage mirror, preflight, UX ---
-function datedName(base, ext) {
-  const d = new Date();
-  const pad = n => String(n).padStart(2, "0");
-  return base + "-" + d.getFullYear() + "-" + pad(d.getMonth() + 1)
-    + "-" + pad(d.getDate()) + ext;
-}
 function mirrorMeta(kind) {
   try {
     const parsed = JSON.parse(safeGet("echoapp-mirror-meta-" + kind));
@@ -4713,10 +4361,6 @@ function canInstallNow() {
 // used automatically when present. Preview mock simulates both.
 let setupLocked = safeGet("echoapp-setup-complete") !== "1";
 let setupState = { install: !setupLocked, storage: !setupLocked, checking: setupLocked };
-function isPreviewBridge() {
-  try { return !!(window.LocalClone && window.LocalClone.isPreview === true); }
-  catch (e) { return false; }
-}
 async function storageAccessGranted() {
   try {
     if (window.LocalClone
@@ -4760,7 +4404,6 @@ function renderSetupGate() {
   });
 }
 async function refreshSetupGate() {
-  const wasLocked = setupLocked;
   setupState.checking = true;
   renderSetupGate();
   const install = canInstallNow();
@@ -4793,12 +4436,6 @@ async function ensureInstallPermission() {
   }
   return choice === "build";
 }
-async function warnFirstDeviceKey() {
-  // Retired in 0.27.19: clones are signed with the embedded
-  // EchoApp shared key by default; no key is created and no
-  // backup is needed for updates after reinstall.
-  return true;
-}
 async function preflightCreate() {
   $("create-error").textContent = "";
   if (removedUiOptions.hideFromLauncher && removedUiOptions.shortcutAlias) {
@@ -4809,7 +4446,6 @@ async function preflightCreate() {
     if (choice !== "yes") return false;
   }
   if (!(await ensureInstallPermission())) return false;
-  if (!(await warnFirstDeviceKey())) return false;
   try {
     const info = await bridgeCall("storageInfo");
     if (info.ok && picked && picked.sizeBytes && info.freeBytes > 0) {
@@ -4826,9 +4462,6 @@ async function preflightCreate() {
     }
   } catch (e) { /* storage estimate is best-effort */ }
   return true;
-}
-function fmtMb(bytes) {
-  return (Math.max(0, bytes || 0) / 1048576).toFixed(1) + " MB";
 }
 let storageNoticeShown = false;
 async function refreshStoragePanel() {
@@ -5365,54 +4998,6 @@ function resetManualOptionsForPreset() {
   updateVectorWarning();
   updateContextualOptions();
   updateOptionsSummary();
-}
-function bulkFailurePkg(app) {
-  const rec = load().find(c => c.originalPackage === app.packageName
-    && (c.status === "install failed" || c.lastFailure));
-  return rec ? rec.pkg : app.packageName;
-}
-async function bulkPreflight(apps) {
-  const preset = ($("bulk-preset") || {}).value || "balanced";
-  let extraLines = [];
-  try {
-    await refreshKeyStatus();
-    extraLines.push("Signing key: "
-      + (keyFingerprint ? keyFingerprint.slice(0, 23) + "…" : "will be created/unknown")
-      + (keyHasExportable ? " (exportable key available)" : ""));
-    const info = await bridgeCall("storageInfo");
-    const estimate = apps.reduce(
-      (sum, a) => sum + (a.sizeBytes || 0), 0) * 3 + 64 * 1048576;
-    if (info.ok && info.freeBytes > 0) {
-      extraLines.push("Free storage about "
-        + Math.round(info.freeBytes / 1048576) + " MB; build+install may need about "
-        + Math.round(estimate / 1048576) + " MB."
-        + (info.freeBytes < estimate ? " WARNING: may run out." : ""));
-    }
-    extraLines.push(canInstallNow()
-      ? "Install permission: allowed."
-      : "Install permission: not allowed yet; you will be asked next.");
-  } catch (e) { /* best effort */ }
-  const q = $("app-search").value.trim().toLowerCase();
-  const visible = new Set((installedApps || [])
-    .filter(a => !q || a.label.toLowerCase().includes(q)
-      || a.packageName.toLowerCase().includes(q))
-    .map(a => a.packageName));
-  const lines = apps.map(a => {
-    const rule = matchRule(a.packageName, a);
-    return "• " + a.label + " (" + a.packageName + ")"
-      + (visible.has(a.packageName) ? "" : " [hidden]")
-      + (rule ? " — rule: " + rule.name
-          + " (" + rule.preset + ")" : " — preset " + preset)
-      + (a.splitCount ? " — split app" : "")
-      + (a.archived ? " — archived" : "")
-      + (a.enabled === false ? " — disabled" : "");
-  });
-  const choice = await choiceDialog("Bulk clone preflight",
-    lines.concat(extraLines).join("\n")
-    + "\nConfirm each install.",
-    [{ label: "Cancel", value: null },
-     { label: "Clone " + apps.length + " app(s)", value: "yes", primary: true }]);
-  return choice === "yes";
 }
 // Reset signing to the embedded EchoApp shared key (shown only
 // while an imported personal key overrides it).

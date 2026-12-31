@@ -88,3 +88,13 @@ COMMIT-MANIFEST.md
 .vscode/
 
 **/.kotlin/
+
+# Internal notes / previews / concept art not covered above
+Daftar-Notifikasi-EchoApp.md
+splash-preview.html
+/*-concepts*.png
+/*-preview.png
+/custom-icon-512.jpg
+# Only the original icon asset is public; logo variants stay local
+assets/*
+!assets/icon-original.png

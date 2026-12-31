@@ -1,5 +1,5 @@
 // 0.26.1 in-app update: JS pure helpers extracted from src/main.js
-// (version compare, asset pick, SHA256SUMS parse, URL validation)
+// (version compare, asset pick, URL validation)
 // plus Settings-card wiring. Native UpdateLogic mirrors these rules
 // and is covered by TestStage31.
 "use strict";
@@ -19,7 +19,7 @@ check(start > 0 && end > start, "update helpers extractable");
 const h = new Function(js.slice(start, end)
   + "; return { parseVersionParts, compareVersions,"
   + " isReleaseApkName, isAllowedUpdateUrl, pickUpdateAssets,"
-  + " parseSha256Sums, formatUpdateSize };")();
+  + " formatUpdateSize };")();
 
 // Version compare.
 check(h.compareVersions("0.26.1", "0.25.4") > 0, "0.26.1 > 0.25.4");
@@ -69,17 +69,7 @@ check(!h.isAllowedUpdateUrl(
 check(!h.isAllowedUpdateUrl(dl + "EchoApp-0.27.5-arm64-release.apk?x=1",
     "EchoApp-0.27.5-arm64-release.apk"), "query rejected");
 
-// SHA256SUMS parse.
-const hash = "0123456789abcdef".repeat(4);
-const sums = hash.toUpperCase()
-  + "  EchoApp-0.27.5-arm64-release.apk\n"
-  + hash + " *other.apk\n";
-check(h.parseSha256Sums(sums, "EchoApp-0.27.5-arm64-release.apk")
-    === hash, "checksum parsed + lowercased");
-check(h.parseSha256Sums(sums, "EchoApp-0.28.0-arm64-release.apk")
-    === null, "missing entry -> null");
-check(h.parseSha256Sums("junk", "x.apk") === null,
-  "malformed sums -> null");
+// SHA256SUMS parsing is native-only (UpdateLogic, TestStage31).
 check(h.formatUpdateSize(11088258) === " (10.6 MB)", "size formatted");
 
 // Wiring: card, buttons, bridge calls, plain internet wording.
@@ -87,14 +77,14 @@ check(html.includes('id="update-check"')
     && html.includes('id="update-download"')
     && html.includes('id="update-notes"'),
   "Updates card has check/download/notes");
-check(html.includes("Current version: 0.27.20"),
-  "card shows current version 0.27.20");
+check(html.includes("Current version: 0.27.21"),
+  "card shows current version 0.27.21");
 check(html.includes("Tap Check to look for a new version."),
   "plain wording: tap check for new version");
 check(js.includes('bridgeCall("checkForUpdate")')
     && js.includes('bridgeCallP("downloadUpdate"'),
   "bridge update calls wired with real progress");
-check(js.includes('currentVersion: "0.27.20"'), "JS version 0.27.20");
+check(js.includes('currentVersion: "0.27.21"'), "JS version 0.27.21");
 check(!js.includes("source: null"), "placeholder source removed");
 const bridge = fs.readFileSync(path.join(root,
   "src-tauri/gen/android/app/src/main/java/echo/celestine/app/CloneBridge.java"),

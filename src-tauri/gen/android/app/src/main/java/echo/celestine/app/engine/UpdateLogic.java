@@ -21,8 +21,6 @@ public final class UpdateLogic {
     private UpdateLogic() {}
 
     public static final String REPO = "iopsa/EchoApp";
-    public static final String LATEST_RELEASE_API =
-            "https://api.github.com/repos/" + REPO + "/releases/latest";
     /**
      * Public releases feed. The unauthenticated REST API is capped
      * at 60 requests/hour per IP and mobile carrier NAT makes that
@@ -37,7 +35,6 @@ public final class UpdateLogic {
     public static final long MAX_JSON_BYTES = 1024L * 1024;
     public static final long MAX_SUMS_BYTES = 64L * 1024;
     public static final long MAX_APK_BYTES = 64L * 1024 * 1024;
-    public static final int MAX_ASSETS = 50;
     public static final int MAX_NOTES_CHARS = 8000;
 
     private static final Pattern APK_NAME = Pattern.compile(

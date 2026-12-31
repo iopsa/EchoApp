@@ -236,7 +236,7 @@ check(suggestRuleFromError("INSTALL_FAILED_CONFLICTING_PROVIDER", {}).kind === "
   const api2 = {};
   eval(slice("let manifestToggleState", "\ndocument.querySelectorAll(\".preset-btn\").forEach(el =>\n  el.addEventListener")
     + slice("function validateAdvancedOptions", "// Vector-only icon note")
-    + slice("function resetManualOptionsForPreset", "function bulkFailurePkg")
+    + slice("function resetManualOptionsForPreset", "// Reset signing to the embedded")
     + ";Object.assign(api2, { applyPreset, validateAdvancedOptions,"
     + " resetManualOptionsForPreset, loadRemovedUiOptions,"
     + " collectHexReplacements,"

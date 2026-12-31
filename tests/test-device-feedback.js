@@ -198,7 +198,7 @@ check(kt.includes("setSupportZoom(false)")
       && !bridge2.includes("was awaiting confirmation when EchoApp"),
     "pending-install notice is short and plain");
   check(html.includes('id="updates-card"')
-      && html.includes("Current version: 0.27.20")
+      && html.includes("Current version: 0.27.21")
       && html.includes('id="update-check"'),
     "Settings Updates card checks GitHub on tap (0.26.1)");
   check(js.includes("const UPDATE_INFO")
@@ -281,7 +281,7 @@ check(kt.includes("setSupportZoom(false)")
       && js.includes("Append BEFORE loading")
       && !js.includes("if (!box.isConnected) return; // list was re-rendered meanwhile"),
     "cached icons applied after rows appended, not discarded detached");
-  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.20"')
+  check(js.includes('ICON_CACHE_VERSION = "v2-0.27.21"')
       && js.includes("echoapp-icon-cache-version")
       && js.includes("function cacheIcon")
       && js.includes("validIconUri"),

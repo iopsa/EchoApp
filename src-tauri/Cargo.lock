@@ -1566,10 +1566,8 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "localclone"
-version = "0.27.20"
+version = "0.27.21"
 dependencies = [
- "serde",
- "serde_json",
  "tauri",
  "tauri-build",
 ]

@@ -42,7 +42,6 @@ svg{width:22px;height:22px;flex:0 0 auto}
 .brand-mark img{width:32px;height:32px;display:block;border-radius:8px}
 .appbar h1{margin:0;font-size:24px;font-weight:700}
 .subtitle{margin:2px 0 0;color:var(--muted);font-size:13px}
-.badge{background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600}
 
 main{padding:10px 18px}
 .screen{display:none}
@@ -54,7 +53,6 @@ main{padding:10px 18px}
 .notice{background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn-text);border-radius:var(--radius);padding:14px 16px;font-size:14px;line-height:1.5;margin:10px 0}
 .notice p{margin:6px 0 10px}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin-top:12px}
-.card.flush{padding:4px 16px}
 .card.about p{margin:6px 0 0;color:var(--muted);font-size:14px;line-height:1.5}
 
 /* Buttons */
@@ -82,7 +80,7 @@ main{padding:10px 18px}
 .hint.center{text-align:center}
 .status-line{min-height:20px}
 .update-notes{white-space:pre-wrap;word-break:break-word;background:var(--accent-soft);border-radius:10px;padding:10px 12px;margin-top:10px;font-size:13px;line-height:1.5;max-height:220px;overflow:auto}
-.empty-state p,.option-group,.section-title,.comp-head{display:block}
+.empty-state p,.option-group,.section-title{display:block}
 
 /* Search + lists */
 .search-box{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0 12px;color:var(--muted);margin:14px 0 4px}
@@ -182,7 +180,6 @@ html.dark .switch:checked::after,body.dark .switch:checked::after{background:#11
 .toast[hidden]{display:none}
 
 /* Stage 7 clone options */
-select{width:100%;margin-top:6px;padding:11px;border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:15px}
 .icon-row{display:flex;gap:16px;align-items:flex-start}
 #icon-preview{width:96px;height:96px;border:1px solid var(--border);border-radius:20px;background:var(--accent-soft);flex:0 0 96px}
 .icon-actions{flex:1;min-width:0}
@@ -247,20 +244,6 @@ html.dark .fab-create,body.dark .fab-create{background:var(--surface);border-col
 .log-head .ghost.small{margin-top:0}
 #log-body{margin:0;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:12px}
 
-/* Stage 14: bulk cloning, intent filters, drawables */
-.bulk-bar{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
-.bulk-bar .secondary{width:auto;margin:0;padding:10px 16px}
-.bulk-bar .primary{margin-left:auto;padding:10px 16px}
-.bulk-bar .primary:disabled{opacity:.45}
-.bulk-preset{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
-.bulk-preset select{padding:9px;border-radius:9px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:14px}
-.app-list li.selected{border-color:var(--accent);background:var(--accent-soft)}
-.app-check{width:22px;height:22px;flex:0 0 auto;accent-color:var(--accent)}
-.drawable-head{display:block;margin-top:18px}
-.filter-item{align-items:flex-start}
-.filter-item .filter-meta{display:flex;flex-direction:column;gap:2px;min-width:0}
-.filter-item .filter-meta small{color:var(--muted);overflow-wrap:anywhere}
-
 /* In-page choice dialog (replaces confirm()/alert()) */
 .choice-card{max-width:440px}
 .choice-body{margin:0 0 16px;color:var(--muted);font-size:14px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;overflow-y:auto;max-height:52vh;min-height:0;flex:1 1 auto}
@@ -278,8 +261,6 @@ html.dark .fab-create,body.dark .fab-create{background:var(--surface);border-col
 .loading-bar{height:8px;border-radius:99px;background:var(--border);overflow:hidden}
 .loading-bar-fill{height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .35s ease}
 .loading-progress-label{margin:6px 0 0;color:var(--muted);font-size:12px}
-.rule-badge{font-size:11px;font-weight:700;border:1px solid var(--border);border-radius:99px;padding:2px 8px;color:var(--muted)}
-.rule-badge.user{color:var(--accent);border-color:var(--accent)}
 #log-save-rule{margin-top:12px}
 
 /* Loop round 2: a11y, tap targets, extended FAB, reduced motion */
@@ -303,7 +284,6 @@ html.dark .switch:checked{background:#f3f4f6}
 .app-list li{min-height:64px}
 #loading-stop{margin-top:10px;width:auto;padding:10px 16px}
 #loading-stop[hidden]{display:none!important}
-#result-summary{white-space:pre-wrap;line-height:1.55;font-size:14px}
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
   .spinner{animation:none;border-top-color:var(--border)}
@@ -324,8 +304,6 @@ html.dark .switch:checked{background:#f3f4f6}
 .tint-custom input[type=color]{width:40px;height:40px}
 .tint-clear{min-height:48px}
 .notice .secondary{min-height:48px}
-.bulk-bar .secondary,.bulk-bar .primary{min-height:48px}
-select{min-height:48px}
 .field input{min-height:48px}
 
 /* First-launch setup gate (flat, simple) */
@@ -384,7 +362,6 @@ html.dark .logo-dark,body.dark .logo-dark{display:block!important}
 .reload-pill:active{opacity:.85}
 .reload-pill:disabled{opacity:.5}
 html.dark .reload-pill,body.dark .reload-pill{background:#ffffff;color:#111827;box-shadow:0 6px 16px rgba(0,0,0,.45)}
-
 
 /* Startup splash is native (NativeSplashView, installed before
    the first frame); no HTML splash overlay anymore. */

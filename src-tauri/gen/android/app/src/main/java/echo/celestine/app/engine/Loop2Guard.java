@@ -165,7 +165,6 @@ final class Loop2Guard {
             return !exactDup;
         }
 
-        int count() { return count; }
     }
 
     /**
