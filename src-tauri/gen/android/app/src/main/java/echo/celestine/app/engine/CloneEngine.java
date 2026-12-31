@@ -82,6 +82,12 @@ public final class CloneEngine {
         public int targetSdkVersion = -1;
         /** Stage 23: application android:theme resource id; 0 absent. */
         public int themeResId;
+        /** 0.27.17 EchoApp metadata stamp read-back. */
+        public boolean echoStamped;
+        public String echoOriginalPackage;
+        public int echoCloneNumber = -1;
+        public String echoStampOptions;
+        public String echoStampName;
     }
 
     public static Metadata readMetadata(File apk) throws IOException {
@@ -102,6 +108,11 @@ public final class CloneEngine {
         out.minSdkVersion = m.minSdkVersion;
         out.targetSdkVersion = m.targetSdkVersion;
         out.themeResId = m.themeResId;
+        out.echoStamped = m.echoStamped;
+        out.echoOriginalPackage = m.echoOriginalPackage;
+        out.echoCloneNumber = m.echoCloneNumber;
+        out.echoStampOptions = m.echoStampOptions;
+        out.echoStampName = m.echoStampName;
         try {
             byte[] arsc = readEntry(apk, "resources.arsc", 128L * 1024 * 1024);
             if (arsc != null) {

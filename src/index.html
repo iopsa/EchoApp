@@ -271,26 +271,17 @@
     <div class="card">
       <strong>Storage</strong>
       <button class="secondary" id="storage-cleanup">Clean temp files…</button>
-      <button class="secondary" id="orphan-scan">Scan clone APKs…</button>
-    </div>
-    <div class="card">
-      <strong>Full backup</strong>
-      <p class="hint">One backup file. Key optional, password-protected.</p>
-      <label class="row"><span><strong>Include encrypted signing key</strong><small>If exportable</small></span><input id="backup-include-key" type="checkbox" class="switch" /></label>
-      <label class="field"><span>Backup key password</span><input id="backup-key-password" type="password" placeholder="12+ characters for key" autocomplete="new-password" /></label>
-      <button class="secondary" id="full-backup-export">Export full backup…</button>
-      <button class="secondary" id="full-backup-import">Import full backup…</button>
-      <p class="hint status-line" id="bundle-status" role="status" aria-live="polite"></p>
+      <button class="secondary" id="orphan-scan">Scan for clones…</button>
     </div>
     <div class="card">
       <strong>Log</strong>
       <p class="hint">Save the clone log for troubleshooting.</p>
       <button class="secondary" id="log-export">Export log</button>
-      <p class="hint status-line" id="log-export-status" role="status" aria-live="polite">Saves to Documents/EchoApp/file.log</p>
+      <p class="hint status-line" id="log-export-status" role="status" aria-live="polite">Saves to Documents/EchoApp/EchoApp-&lt;date&gt;.log</p>
     </div>
     <div class="card" id="updates-card">
       <strong>Updates</strong>
-      <p class="hint status-line" id="update-current" role="status">Current version: 0.27.16</p>
+      <p class="hint status-line" id="update-current" role="status">Current version: 0.27.20</p>
       <p class="hint status-line" id="update-status" role="status" aria-live="polite">Not checked yet.</p>
       <div id="update-notes" class="update-notes" hidden></div>
       <button class="secondary" id="update-check">Check for updates</button>
@@ -298,7 +289,7 @@
       <p class="hint">Tap Check to look for a new version.</p>
     </div>
     <div class="card about">
-      <strong>EchoApp 0.27.16</strong>
+      <strong>EchoApp 0.27.20</strong>
       <p><code>echo.celestine.app</code></p>
     </div>
   </section>
@@ -347,6 +338,7 @@
     <div class="log-head"><strong id="log-title">Clone log</strong>
       <button class="ghost small" id="log-close">Close</button></div>
     <pre id="log-body" tabindex="0"></pre>
+    <button class="secondary" id="log-edit-clone" hidden>Edit clone</button>
     <button class="secondary" id="log-export-app">Export app</button>
     <p class="hint status-line" id="log-export-app-status" role="status" aria-live="polite"></p>
     <button class="secondary" id="log-copy">Copy log</button>

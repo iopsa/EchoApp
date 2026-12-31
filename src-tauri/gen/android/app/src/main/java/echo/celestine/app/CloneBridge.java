@@ -14,6 +14,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.ResolveInfo;
+import android.os.Bundle;
 import android.os.UserHandle;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
@@ -104,6 +105,7 @@ import echo.celestine.app.engine.CloneBundle;
 import echo.celestine.app.engine.CloneEngine;
 import echo.celestine.app.engine.CloneLogic;
 import echo.celestine.app.engine.CloneOptions;
+import echo.celestine.app.engine.SharedKey;
 import echo.celestine.app.engine.SigningKeyFile;
 import echo.celestine.app.engine.UpdateLogic;
 
@@ -649,6 +651,98 @@ public class CloneBridge {
     }
 
     /**
+     * 0.27.18: built clone APK files live in
+     * Documents/EchoApp/Apps (user choice) so they survive
+     * uninstall and can be seen/copied. Notes, records and the
+     * signing key stay internal. Direct file access there needs
+     * All-files access on Android 11+ (legacy write permission on
+     * Android 9 and older); without it EchoApp falls back to
+     * internal storage and says so, never silently elsewhere.
+     */
+    private File documentsAppsDir() {
+        File docs = android.os.Environment
+                .getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOCUMENTS);
+        return new File(new File(docs, "EchoApp"), "Apps");
+    }
+
+    @JavascriptInterface
+    public boolean storageAccessGranted() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                return android.os.Environment
+                        .isExternalStorageManager();
+            }
+            if (Build.VERSION.SDK_INT <= 28) {
+                return activity.checkSelfPermission(
+                        android.Manifest.permission
+                                .WRITE_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED;
+            }
+            return false; // Android 10: scoped, no direct path
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void requestStorageAccess() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Intent intent = new Intent(
+                        android.provider.Settings
+                                .ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:"
+                                + activity.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(intent);
+            } else if (Build.VERSION.SDK_INT <= 28) {
+                activity.requestPermissions(new String[]{
+                        android.Manifest.permission
+                                .WRITE_EXTERNAL_STORAGE}, 0xE109);
+            }
+        } catch (Throwable e) {
+            try {
+                Intent intent = new Intent(
+                        android.provider.Settings
+                                .ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(intent);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Primary home for built clone files: Documents when
+     *  accessible and writable, else internal clones dir. */
+    private File cloneFilesDir() {
+        if (storageAccessGranted()) {
+            File dir = documentsAppsDir();
+            if ((dir.isDirectory() || dir.mkdirs()) && dir.canWrite()) {
+                return dir;
+            }
+        }
+        return clonesDir();
+    }
+
+    private boolean isDocumentsDir(File dir) {
+        try {
+            return dir != null && dir.getCanonicalPath().equals(
+                    documentsAppsDir().getCanonicalPath());
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /** Canonical file under internal clones OR Documents Apps. */
+    private File canonicalUnderManaged(File file) throws Exception {
+        try {
+            return canonicalUnder(clonesDir(), file);
+        } catch (Exception internalMiss) {
+            return canonicalUnder(documentsAppsDir(), file);
+        }
+    }
+
+    /**
      * A JS-supplied clone APK path is only accepted if it is an
      * existing .apk file inside files/clones (incl. clones/imported).
      * This stops a compromised WebView from installing/exporting
@@ -658,7 +752,7 @@ public class CloneBridge {
         if (path == null || path.trim().isEmpty()) {
             throw new Exception("Clone file not found.");
         }
-        File file = canonicalUnder(clonesDir(), new File(path.trim()));
+        File file = canonicalUnderManaged(new File(path.trim()));
         if (!file.isFile() || file.length() == 0
                 || !file.getName().toLowerCase(Locale.US).endsWith(".apk")) {
             throw new Exception("Clone file not found: " + file.getName());
@@ -1080,13 +1174,15 @@ public class CloneBridge {
     }
 
     /** Storage panel data + pending-op notice + install permission. */
-    /** Export log (0.27.9): write exactly
-     *  Documents/EchoApp/file.log in public storage, overwriting the
-     *  previous export (never file(1).log). API 29+ uses MediaStore
-     *  with RELATIVE_PATH (no storage permission); older Android
-     *  writes the same path directly under the legacy permission
-     *  declared with maxSdkVersion 28. On failure the error says so
-     *  plainly -- the log is never silently written elsewhere. */
+    /** Export log: write Documents/EchoApp/EchoApp-<date>.log
+     *  (local date, sortable; 0.27.18, was file.log). Previous
+     *  EchoApp-*.log exports in that folder are removed so logs
+     *  never pile up: exactly one exported log remains. Only our
+     *  own EchoApp-*.log pattern is deleted; the old file.log and
+     *  everything else stay untouched. Same-day repeat export
+     *  overwrites the same dated file. API 29+ uses MediaStore
+     *  with RELATIVE_PATH; older Android writes directly under
+     *  the legacy permission. */
     @JavascriptInterface
     public void exportLog(String callbackId, String text) {
         startBridgeThread("echo-export-log", () -> {
@@ -1097,14 +1193,18 @@ public class CloneBridge {
                                 + Build.VERSION.SDK_INT + ")");
                 byte[] bytes = body.getBytes(
                         java.nio.charset.StandardCharsets.UTF_8);
+                String fileName = "EchoApp-" + new java.text
+                        .SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                        .format(new java.util.Date()) + ".log";
                 if (Build.VERSION.SDK_INT >= 29) {
-                    exportLogMediaStore(bytes);
+                    exportLogMediaStore(bytes, fileName);
                 } else {
-                    exportLogLegacy(bytes);
+                    exportLogLegacy(bytes, fileName);
                 }
                 JSONObject o = new JSONObject();
                 o.put("ok", true);
-                o.put("path", "Documents/EchoApp/file.log");
+                o.put("path", "Documents/EchoApp/" + fileName);
+                o.put("fileName", fileName);
                 callback(callbackId, o);
             } catch (Throwable e) {
                 callback(callbackId, error(
@@ -1113,27 +1213,35 @@ public class CloneBridge {
         });
     }
 
-    private void exportLogMediaStore(byte[] bytes) throws Exception {
+    private void exportLogMediaStore(byte[] bytes, String fileName)
+            throws Exception {
         android.content.ContentResolver resolver =
                 activity.getContentResolver();
         Uri collection = android.provider.MediaStore.Files
                 .getContentUri("external");
-        // Remove our previous export first so the new file keeps the
-        // exact name file.log instead of becoming file(1).log.
+        // Remove previous EchoApp-*.log exports (including today's,
+        // so the name never becomes EchoApp-<date>(1).log). Only
+        // our own pattern in Documents/EchoApp is deleted.
         for (String rel : new String[]{"Documents/EchoApp",
                 "Documents/EchoApp/"}) {
             try (android.database.Cursor c = resolver.query(collection,
-                    new String[]{android.provider.MediaStore.MediaColumns._ID},
-                    android.provider.MediaStore.MediaColumns.DISPLAY_NAME
-                            + "=? AND "
-                            + android.provider.MediaStore.MediaColumns.RELATIVE_PATH
+                    new String[]{
+                        android.provider.MediaStore.MediaColumns._ID,
+                        android.provider.MediaStore.MediaColumns
+                                .DISPLAY_NAME},
+                    android.provider.MediaStore.MediaColumns.RELATIVE_PATH
                             + "=?",
-                    new String[]{"file.log", rel}, null)) {
+                    new String[]{rel}, null)) {
                 if (c != null) {
                     while (c.moveToNext()) {
-                        Uri old = android.content.ContentUris
-                                .withAppendedId(collection, c.getLong(0));
-                        resolver.delete(old, null, null);
+                        String name = c.getString(1);
+                        if (name != null && name.startsWith("EchoApp-")
+                                && name.endsWith(".log")) {
+                            Uri old = android.content.ContentUris
+                                    .withAppendedId(collection,
+                                            c.getLong(0));
+                            resolver.delete(old, null, null);
+                        }
                     }
                 }
             } catch (Throwable ignored) { /* insert below still tried */ }
@@ -1141,7 +1249,7 @@ public class CloneBridge {
         android.content.ContentValues values =
                 new android.content.ContentValues();
         values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
-                "file.log");
+                fileName);
         values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,
                 "text/plain");
         values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
@@ -1150,12 +1258,12 @@ public class CloneBridge {
         Uri uri = resolver.insert(collection, values);
         if (uri == null) {
             throw new java.io.IOException(
-                    "could not create Documents/EchoApp/file.log");
+                    "could not create Documents/EchoApp/" + fileName);
         }
         try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
             if (out == null) {
                 throw new java.io.IOException(
-                        "could not open Documents/EchoApp/file.log");
+                        "could not open Documents/EchoApp/" + fileName);
             }
             out.write(bytes);
         }
@@ -1164,7 +1272,8 @@ public class CloneBridge {
         resolver.update(uri, values, null, null);
     }
 
-    private void exportLogLegacy(byte[] bytes) throws Exception {
+    private void exportLogLegacy(byte[] bytes, String fileName)
+            throws Exception {
         if (activity.checkSelfPermission(
                 android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -1182,8 +1291,17 @@ public class CloneBridge {
             throw new java.io.IOException(
                     "could not create Documents/EchoApp");
         }
+        File[] previous = dir.listFiles();
+        if (previous != null) {
+            for (File old : previous) {
+                if (old.isFile() && old.getName().startsWith("EchoApp-")
+                        && old.getName().endsWith(".log")) {
+                    deleteQuietly(old);
+                }
+            }
+        }
         try (FileOutputStream out =
-                     new FileOutputStream(new File(dir, "file.log"))) {
+                     new FileOutputStream(new File(dir, fileName))) {
             out.write(bytes);
         }
     }
@@ -1400,7 +1518,10 @@ public class CloneBridge {
             try {
                 JSONObject o = new JSONObject();
                 o.put("ok", true);
-                o.put("clonesBytes", dirBytes(clonesDir()));
+                o.put("clonesBytes", dirBytes(clonesDir())
+                        + (storageAccessGranted()
+                            ? dirBytes(documentsAppsDir()) : 0));
+                o.put("documentsAccess", storageAccessGranted());
                 o.put("inputBytes", dirBytes(new File(
                         activity.getFilesDir(), "input")));
                 o.put("tempBytes", dirBytes(tempDir())
@@ -1488,11 +1609,19 @@ public class CloneBridge {
                         }
                     }
                 }
-                File[] clones = clonesDir().listFiles();
+                List<File> cloneRoots = new ArrayList<>();
+                cloneRoots.add(clonesDir());
+                if (storageAccessGranted()) {
+                    cloneRoots.add(documentsAppsDir());
+                }
+                for (File cloneRoot : cloneRoots) {
+                File[] clones = cloneRoot.listFiles();
                 if (clones != null) {
                     for (File f : clones) {
                         boolean orphan = (f.isFile()
-                                && f.getName().contains(".tmp-"))
+                                && (f.getName().contains(".tmp-")
+                                    || f.getName().startsWith(
+                                        ".publish-journal-")))
                                 || (f.isDirectory() && f.getName()
                                         .startsWith("imported-staging-"));
                         if (orphan
@@ -1502,6 +1631,7 @@ public class CloneBridge {
                             freed += freedBox[0];
                         }
                     }
+                }
                 }
                 // Both clone dirs: clones/imported/<pkg> temp dirs
                 // and temp part files are orphans too (referenced
@@ -1586,6 +1716,22 @@ public class CloneBridge {
                 JSONArray found = new JSONArray();
                 List<File> apks = new ArrayList<>();
                 collectApks(clonesDir(), apks, 0);
+                // 0.27.18: clone files also live in
+                // Documents/EchoApp/Apps; scan there too so
+                // records can be rebuilt after reinstall.
+                if (storageAccessGranted()) {
+                    List<File> docApks = new ArrayList<>();
+                    collectApks(documentsAppsDir(), docApks, 0);
+                    Set<String> seenPaths = new HashSet<>();
+                    for (File f : apks) {
+                        seenPaths.add(f.getCanonicalPath());
+                    }
+                    for (File f : docApks) {
+                        if (seenPaths.add(f.getCanonicalPath())) {
+                            apks.add(f);
+                        }
+                    }
+                }
                 int unreadable = 0;
                 for (File apk : apks) {
                     if (found.length() >= 500) break;
@@ -1597,6 +1743,7 @@ public class CloneBridge {
                         o.put("label", m.label == null ? m.packageName : m.label);
                         o.put("path", apk.getAbsolutePath());
                         o.put("sizeBytes", apk.length());
+                        o.put("modifiedAt", apk.lastModified());
                         o.put("versionCode", m.versionCodeLong);
                         o.put("versionName",
                                 m.versionName == null ? "" : m.versionName);
@@ -1604,6 +1751,16 @@ public class CloneBridge {
                                 m.splitName == null ? "" : m.splitName);
                         String fp = signerFingerprint(apk);
                         if (!fp.isEmpty()) o.put("signerFingerprint", fp);
+                        if (m.echoStampOptions != null) {
+                            o.put("stampOptions", m.echoStampOptions);
+                        }
+                        if (m.echoStampName != null) {
+                            o.put("stampName", m.echoStampName);
+                        }
+                        if (m.echoOriginalPackage != null) {
+                            o.put("originalPackage",
+                                    m.echoOriginalPackage);
+                        }
                         found.put(o);
                     } catch (Throwable ignored) {
                         unreadable++;
@@ -1619,6 +1776,192 @@ public class CloneBridge {
                 callback(callbackId, o);
             } catch (Throwable e) {
                 callback(callbackId, error("Orphan scan failed: " + errMsg(e)));
+            }
+        });
+    }
+
+    /**
+     * 0.27.17: detect installed EchoApp clones offline by scanning
+     * installed packages (App Cloner style). A package counts when
+     * it carries the echoapp.clone metadata stamp or its name has
+     * the (original).echo<N> shape (pre-stamp clones). EchoApp
+     * itself is excluded. Read-only; no network.
+     */
+    @JavascriptInterface
+    public void scanInstalledClones(String callbackId) {
+        startBridgeThread("echo-scan-installed", () -> {
+            try {
+                PackageManager pm = activity.getPackageManager();
+                int flags = PackageManager.GET_META_DATA
+                        | (Build.VERSION.SDK_INT >= 28
+                            ? PackageManager.GET_SIGNING_CERTIFICATES
+                            : PackageManager.GET_SIGNATURES);
+                JSONArray found = new JSONArray();
+                for (PackageInfo info : pm.getInstalledPackages(flags)) {
+                    try {
+                        String pkg = info.packageName;
+                        if (pkg == null
+                                || pkg.equals(activity.getPackageName())) {
+                            continue;
+                        }
+                        ApplicationInfo ai = info.applicationInfo;
+                        Bundle meta = ai == null ? null : ai.metaData;
+                        boolean stamped = meta != null
+                                && "1".equals(String.valueOf(
+                                    meta.get("echoapp.clone")));
+                        if (!echo.celestine.app.engine.AppListLogic
+                                .isDetectedClone(pkg, stamped)) {
+                            continue;
+                        }
+                        String[] parsed = echo.celestine.app.engine
+                                .AppListLogic.parseEchoClone(pkg);
+                        String original = meta == null ? null
+                                : meta.getString(
+                                    "echoapp.original_package");
+                        if (original == null || original.isEmpty()) {
+                            original = parsed == null ? "" : parsed[0];
+                        }
+                        int number = -1;
+                        if (meta != null) {
+                            Object raw = meta.get("echoapp.clone_number");
+                            if (raw != null) {
+                                try {
+                                    number = Integer.parseInt(
+                                            String.valueOf(raw).trim());
+                                } catch (NumberFormatException ignored) {}
+                            }
+                        }
+                        if (number < 1 && parsed != null) {
+                            number = Integer.parseInt(parsed[1]);
+                        }
+                        CharSequence label = ai == null ? null
+                                : pm.getApplicationLabel(ai);
+                        JSONObject o = new JSONObject();
+                        o.put("pkg", pkg);
+                        o.put("label", label == null ? pkg
+                                : label.toString());
+                        o.put("originalPackage", original);
+                        o.put("number", number < 1 ? 1 : number);
+                        o.put("stamped", stamped);
+                        o.put("versionCode", versionCodeOf(info));
+                        o.put("versionName", info.versionName == null
+                                ? "" : info.versionName);
+                        o.put("firstInstallTime", info.firstInstallTime);
+                        o.put("lastUpdateTime", info.lastUpdateTime);
+                        String fp = signerFingerprint(info);
+                        if (!fp.isEmpty()) {
+                            o.put("signerFingerprint", fp);
+                        }
+                        if (meta != null) {
+                            String stampOptions = meta.getString(
+                                    "echoapp.options");
+                            if (stampOptions != null
+                                    && !stampOptions.isEmpty()
+                                    && stampOptions.length() <= 8000) {
+                                o.put("stampOptions", stampOptions);
+                            }
+                            String stampName = meta.getString(
+                                    "echoapp.name");
+                            if (stampName != null
+                                    && !stampName.isEmpty()) {
+                                o.put("stampName", stampName);
+                            }
+                        }
+                        found.put(o);
+                        if (found.length() >= 500) break;
+                    } catch (Throwable ignored) {
+                        // One broken package must not kill the scan.
+                    }
+                }
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("clones", found);
+                callback(callbackId, o);
+            } catch (Throwable e) {
+                callback(callbackId,
+                        error("Clone scan failed: " + errMsg(e)));
+            }
+        });
+    }
+
+    /** 0.27.17: open an installed clone (recovered records). */
+    @JavascriptInterface
+    public void openInstalledApp(String callbackId, String packageName) {
+        startBridgeThread("echo-open-app", () -> {
+            try {
+                if (!isValidPackage(packageName)) {
+                    callback(callbackId, error("Invalid package name."));
+                    return;
+                }
+                Intent launch = activity.getPackageManager()
+                        .getLaunchIntentForPackage(packageName);
+                if (launch == null) {
+                    callback(callbackId, error(
+                            "This clone has no launcher screen."));
+                    return;
+                }
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(launch);
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                callback(callbackId, o);
+            } catch (Throwable e) {
+                callback(callbackId,
+                        error("Could not open clone: " + errMsg(e)));
+            }
+        });
+    }
+
+    /**
+     * 0.27.20: recover a clone's current icon from the installed
+     * clone itself (App Cloner style). The custom image is not in
+     * the metadata stamp and the internal note is lost on
+     * uninstall, but the final icon is embedded in the installed
+     * clone. Prefer the lossless whole-icon PNG EchoApp wrote
+     * into the clone; otherwise render the launcher icon Android
+     * shows for it. Read-only; failure is reported, never fatal.
+     */
+    @JavascriptInterface
+    public void extractCloneIcon(String callbackId,
+            String packageName) {
+        startBridgeThread("echo-extract-icon", () -> {
+            try {
+                if (!isValidPackage(packageName)) {
+                    callback(callbackId,
+                            error("Invalid package name."));
+                    return;
+                }
+                PackageManager pm = activity.getPackageManager();
+                ApplicationInfo ai;
+                try {
+                    ai = pm.getApplicationInfo(packageName, 0);
+                } catch (PackageManager.NameNotFoundException e) {
+                    callback(callbackId, error(
+                            "Installed clone not found."));
+                    return;
+                }
+                byte[] embedded = ai == null || ai.sourceDir == null
+                        ? null
+                        : echo.celestine.app.engine.IconRecovery
+                            .embeddedWholeIconPng(
+                                    new File(ai.sourceDir));
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                if (embedded != null && embedded.length > 0) {
+                    o.put("iconDataUri", "data:image/png;base64,"
+                            + Base64.encodeToString(embedded,
+                                    Base64.NO_WRAP));
+                    o.put("source", "embedded");
+                } else {
+                    o.put("iconDataUri",
+                            renderAppIconDataUri(packageName, 512));
+                    o.put("source", "rendered");
+                }
+                callback(callbackId, o);
+            } catch (Throwable e) {
+                callback(callbackId, error(
+                        "Icon could not be read from installed "
+                        + "clone: " + errMsg(e)));
             }
         });
     }
@@ -1673,6 +2016,14 @@ public class CloneBridge {
                     : PackageManager.GET_SIGNATURES;
             PackageInfo info = pm.getPackageArchiveInfo(
                     apk.getAbsolutePath(), flags);
+            return signerFingerprint(info);
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    /** SHA-256 signer fingerprint from PackageInfo, or "". */
+    private String signerFingerprint(PackageInfo info) {
+        try {
             if (info == null) return "";
             byte[] certBytes = null;
             if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
@@ -2558,7 +2909,7 @@ public class CloneBridge {
                                     // readable files) is rejected, while
                                     // a managed-but-deleted APK counts
                                     // as missing as before.
-                                    File managed = canonicalUnder(clonesDir(),
+                                    File managed = canonicalUnderManaged(
                                             new File(raw));
                                     if (!managed.getName().toLowerCase(Locale.US)
                                             .endsWith(".apk")) {
@@ -2649,25 +3000,28 @@ public class CloneBridge {
                                 holder = loadSoftwareHolder();
                             }
                             if (holder == null) {
-                                throw new Exception("No exportable key to "
-                                        + "include. The device key cannot "
-                                        + "be exported; create an exportable "
-                                        + "key first or export without the key.");
+                                // Shared key needs no backup: it is
+                                // embedded in every EchoApp install.
+                                backupManifest.put("includesSigningKey",
+                                        false);
+                                holder = null;
                             }
-                            validateHolder(holder);
-                            fingerprint = SigningKeyFile.fingerprint(
-                                    holder.cert);
-                            backupManifest.put("signerFingerprint",
-                                    fingerprint);
-                            backupManifest.put("keyMode", "software");
-                            char[] pw = backupPassword.toCharArray();
-                            try {
-                                extras.put("echoapp-signing-key.p12",
-                                        SigningKeyFile.toPkcs12(holder, pw));
-                            } finally {
-                                Arrays.fill(pw, '\0');
+                            if (holder != null) {
+                                validateHolder(holder);
+                                fingerprint = SigningKeyFile.fingerprint(
+                                        holder.cert);
+                                backupManifest.put("signerFingerprint",
+                                        fingerprint);
+                                backupManifest.put("keyMode", "software");
+                                char[] pw = backupPassword.toCharArray();
+                                try {
+                                    extras.put("echoapp-signing-key.p12",
+                                            SigningKeyFile.toPkcs12(holder, pw));
+                                } finally {
+                                    Arrays.fill(pw, '\0');
+                                }
+                                backupManifest.put("includesSigningKey", true);
                             }
-                            backupManifest.put("includesSigningKey", true);
                         } else {
                             payload.remove("includeSigningKey");
                         }
@@ -3979,7 +4333,11 @@ public class CloneBridge {
         startBridgeThread("echo-bridge", () -> {
             try {
                 PackageManager pm = activity.getPackageManager();
-                List<PackageInfo> packages = pm.getInstalledPackages(0);
+                // GET_META_DATA is cheap and lets the Apps list flag
+                // Play Integrity / licensing signals (0.27.20
+                // clone-risk triangle) without scanning dex.
+                List<PackageInfo> packages = pm.getInstalledPackages(
+                        PackageManager.GET_META_DATA);
                 List<String[]> rows = new ArrayList<>();
                 Map<String, JSONObject> byPackage = new HashMap<>();
                 for (PackageInfo info : packages) {
@@ -4017,6 +4375,25 @@ public class CloneBridge {
                         archived = (ai.flags & f.getInt(null)) != 0;
                     } catch (Throwable ignored) {}
                     o.put("archived", archived);
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        o.put("category", ai.category);
+                    }
+                    JSONArray riskSignals = new JSONArray();
+                    if (ai.metaData != null) {
+                        for (String key : ai.metaData.keySet()) {
+                            String k = key.toLowerCase(Locale.US);
+                            if (k.contains("integrity")
+                                    || k.contains("safetynet")
+                                    || k.contains("licensing")) {
+                                riskSignals.put(k.contains("licensing")
+                                        ? "licensing" : "integrity");
+                                break;
+                            }
+                        }
+                    }
+                    if (riskSignals.length() > 0) {
+                        o.put("riskSignals", riskSignals);
+                    }
                     rows.add(new String[]{label, info.packageName});
                     byPackage.put(info.packageName, o);
                   } catch (Throwable ignored) {
@@ -4632,7 +5009,8 @@ public class CloneBridge {
                             + "permissions were removed by the bridge "
                             + "because the request did not list them.");
                 }
-                File dir = clonesDir();
+                File dir = cloneFilesDir();
+                boolean inDocuments = isDocumentsDir(dir);
                 long totalInput = 0;
                 long largestPart = 0;
                 for (File part : partInputs) {
@@ -4682,6 +5060,11 @@ public class CloneBridge {
                     log.put("Signing key notice: " + lastKeyWarning);
                 }
                 for (String w : parsed.warnings) warnings.put(w);
+                if (!inDocuments) {
+                    warnings.put("Storage access not allowed, so the "
+                            + "clone file was saved inside EchoApp "
+                            + "instead of Documents/EchoApp/Apps.");
+                }
                 List<String> dupes = duplicateSplitNames(
                         partSplitNames.subList(1, partSplitNames.size()));
                 if (!dupes.isEmpty()) {
@@ -4834,6 +5217,16 @@ public class CloneBridge {
                 o.put("colorEditsApplied", stats[5]);
                 o.put("stringEditsApplied", stats[6]);
                 o.put("preset", opts.preset);
+                o.put("storageLocation",
+                        inDocuments ? "documents" : "internal");
+                o.put("signingKeyMode", keyMode());
+                java.util.Calendar certCal = java.util.Calendar
+                        .getInstance();
+                certCal.setTime(cert.getNotAfter());
+                o.put("signingValidYear",
+                        certCal.get(java.util.Calendar.YEAR));
+                o.put("iconReplaced", stats[0] > 0
+                        || opts.replacementIconPng != null);
                 o.put("intentFiltersRemoved", stats[7]);
                 o.put("drawableEntriesReplaced", stats[8]);
                 o.put("splashEntriesPatched", stats[9]);
@@ -5020,7 +5413,13 @@ public class CloneBridge {
     private void recoverPublishJournals() {
         synchronized (PUBLISH_LOCK) {
         try {
-            File[] files = clonesDir().listFiles();
+            List<File> journalRoots = new ArrayList<>();
+            journalRoots.add(clonesDir());
+            if (storageAccessGranted()) {
+                journalRoots.add(documentsAppsDir());
+            }
+            for (File journalRoot : journalRoots) {
+            File[] files = journalRoot.listFiles();
             if (files != null) {
                 for (File journal : files) {
                     if (!journal.isFile() || !journal.getName()
@@ -5043,14 +5442,14 @@ public class CloneBridge {
                                 if (e == null) continue;
                                 // Canonical containment: journal
                                 // paths are never trusted blindly.
-                                File dest = canonicalUnder(clonesDir(),
+                                File dest = canonicalUnderManaged(
                                         new File(e.optString("final", "")));
-                                File temp = canonicalUnder(clonesDir(),
+                                File temp = canonicalUnderManaged(
                                         new File(e.optString("temp", "")));
                                 String backupPath =
                                         e.optString("backup", "");
                                 File backup = backupPath.isEmpty() ? null
-                                        : canonicalUnder(clonesDir(),
+                                        : canonicalUnderManaged(
                                                 new File(backupPath));
                                 if (backup != null && !backup.getName()
                                         .startsWith(dest.getName()
@@ -5099,6 +5498,7 @@ public class CloneBridge {
                     } catch (Throwable ignored) {}
                     deleteQuietly(journal);
                 }
+            }
             }
             File imported = new File(clonesDir(), "imported");
             File[] pkgDirs = imported.listFiles();
@@ -5527,6 +5927,22 @@ public class CloneBridge {
             ruleName = ruleName.substring(0, 200);
         }
         opts.ruleName = ruleName;
+        // 0.27.18 stamp v2 note: compact options + clone name for
+        // the base manifest. Oversized values are dropped, never
+        // truncated into invalid JSON.
+        String stampOptions = o.optString("stampOptions", "");
+        if (!stampOptions.isEmpty() && stampOptions.length() <= 8000
+                && !stampOptions.contains("data:image")) {
+            opts.stampOptions = stampOptions;
+        } else if (!stampOptions.isEmpty()) {
+            parsed.warnings.add("Clone note was too large to stamp "
+                    + "into the clone; options stay in EchoApp only.");
+        }
+        String stampName = o.optString("stampName", "").trim();
+        if (!stampName.isEmpty()) {
+            opts.stampName = stampName.length() > 100
+                    ? stampName.substring(0, 100) : stampName;
+        }
         opts.slimClone = o.optBoolean("slimClone", false);
         opts.shortcutAlias = o.optBoolean("shortcutAlias", false);
         opts.minSdkOverride = o.optInt("minSdkOverride", -1);
@@ -6185,8 +6601,11 @@ public class CloneBridge {
     }
 
     // --- Signing key management (stage 13 exportable key) ---
-    // Default: non-extractable AndroidKeyStore device key (existing
-    // clones keep updating). Optional: exportable software key stored
+    // Default since 0.27.19: embedded EchoApp shared key (same on
+    // every install; user decision, like App Cloner's shared key).
+    // A personal key imported via Full backup overrides it until
+    // reset. Legacy: AndroidKeyStore device key; exportable
+    // software key stored
     // AES-GCM-encrypted at rest; switching keys means new clones get a
     // different signature and cannot update clones made with the old
     // key. The UI warns about this before switching.
@@ -6195,8 +6614,27 @@ public class CloneBridge {
         return activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    /**
+     * Active signing mode: "shared" (default since 0.27.19, the
+     * embedded EchoApp shared key, same on every install),
+     * "software" (a personal key the user explicitly imported;
+     * overrides the shared key until reset via useSharedKey), or
+     * legacy "device" (only if explicitly switched back).
+     * First run of 0.27.19 migrates existing installs to shared
+     * once; old clones keep their old signature and must be
+     * recreated or updated with their imported old key.
+     */
     private String keyMode() {
-        return keyPrefs().getString(PREF_MODE, "device");
+        SharedPreferences prefs = keyPrefs();
+        if (!prefs.getBoolean("sharedDefaultApplied", false)) {
+            prefs.edit().putString(PREF_MODE, "shared")
+                    .putBoolean("sharedDefaultApplied", true)
+                    .remove("keyWarning").commit();
+            lastKeyWarning = null;
+            cachedHolder = null;
+            cachedMode = null;
+        }
+        return prefs.getString(PREF_MODE, "shared");
     }
 
     private void setKeyWarning(String warning) {
@@ -6615,7 +7053,11 @@ public class CloneBridge {
             cachedHolder = null;
             cachedMode = null;
             SigningKeyFile.Holder holder;
-            if ("software".equals(mode)) {
+            if ("shared".equals(mode)) {
+                // Embedded shared key: identical on every install,
+                // so clones update after reinstall, offline.
+                holder = SharedKey.holder();
+            } else if ("software".equals(mode)) {
                 // No silent generation/replacement: a missing,
                 // corrupt or expired exportable key fails with a
                 // clear, persisted warning. The user explicitly
@@ -6698,7 +7140,12 @@ public class CloneBridge {
                     SigningKeyFile.fingerprint(exportable.cert));
         }
         try {
-            if ("software".equals(mode)) {
+            o.put("sharedFingerprint", SigningKeyFile.fingerprint(
+                    SharedKey.holder().cert));
+            if ("shared".equals(mode)) {
+                o.put("fingerprint", SigningKeyFile.fingerprint(
+                        SharedKey.holder().cert));
+            } else if ("software".equals(mode)) {
                 if (exportable != null) {
                     o.put("fingerprint", SigningKeyFile.fingerprint(
                             exportable.cert));
@@ -6806,6 +7253,34 @@ public class CloneBridge {
         });
     }
 
+    /** Reset signing to the embedded EchoApp shared key. */
+    @JavascriptInterface
+    public void useSharedKey(String callbackId) {
+        startBridgeThread("echo-key-switch", () -> {
+            if (!claimBusy("key", callbackId)) return;
+            try {
+                synchronized (keyLock) {
+                    if (!setKeyModeLocked("shared")) {
+                        throw new Exception(lastKeyWarning);
+                    }
+                    cachedHolder = SharedKey.holder();
+                    cachedMode = "shared";
+                    setKeyWarning(null);
+                }
+                JSONObject o = signingKeyInfoJson();
+                o.put("ok", true);
+                o.put("message", "EchoApp shared key is now used for "
+                        + "clones. They update after reinstall, "
+                        + "with no backup needed.");
+                callback(callbackId, o);
+            } catch (Throwable e) {
+                callback(callbackId, error("Failed to switch key: " + errMsg(e)));
+            } finally {
+                releaseBusy("key", callbackId);
+            }
+        });
+    }
+
     @JavascriptInterface
     public void exportSigningKey(String callbackId, String password) {
         // Stronger minimum for NEW exports. Importing an existing
@@ -6822,8 +7297,9 @@ public class CloneBridge {
                 existing = loadSoftwareHolder();
             }
             if (existing == null) {
-                callback(callbackId, error("No exportable key yet. The device key cannot be "
-                        + "exported. Tap \"Use exportable key\" first, then export it."));
+                callback(callbackId, error("No personal key to export. "
+                        + "The EchoApp shared key needs no backup: "
+                        + "it is built into every EchoApp install."));
                 return;
             }
             validateHolder(existing);
@@ -7390,6 +7866,144 @@ public class CloneBridge {
     }
 
     /**
+     * 0.27.18 migration: move existing internal clone APK files to
+     * Documents/EchoApp/Apps. Copy to a temp name there, verify
+     * size + SHA-256 against the source, rename into place, and
+     * only then delete the internal original. Any failure leaves
+     * the original untouched. Input: JSON array of internal
+     * paths. Output: {ok, moved:{oldPath:newPath}, skipped}.
+     */
+    @JavascriptInterface
+    public void migrateCloneFilesToDocuments(String callbackId,
+                                             String pathsJson) {
+        startBridgeThread("echo-migrate-docs", () -> {
+            try {
+                JSONObject moved = new JSONObject();
+                int skipped = 0;
+                if (!storageAccessGranted()) {
+                    JSONObject o = new JSONObject();
+                    o.put("ok", true);
+                    o.put("moved", moved);
+                    o.put("skipped", 0);
+                    o.put("documentsAccess", false);
+                    callback(callbackId, o);
+                    return;
+                }
+                File destDir = documentsAppsDir();
+                if (!destDir.isDirectory() && !destDir.mkdirs()) {
+                    throw new Exception(
+                            "could not create Documents/EchoApp/Apps");
+                }
+                JSONArray arr = new JSONArray(
+                        pathsJson == null ? "[]" : pathsJson);
+                if (arr.length() > 500) {
+                    throw new Exception("too many clone files");
+                }
+                String internalRoot = clonesDir().getCanonicalPath();
+                for (int i = 0; i < arr.length(); i++) {
+                    String raw = arr.optString(i, "");
+                    if (raw.trim().isEmpty()) continue;
+                    try {
+                        File src = canonicalUnder(clonesDir(),
+                                new File(raw));
+                        if (!src.isFile() || !src.getName()
+                                .toLowerCase(Locale.US)
+                                .endsWith(".apk")) {
+                            skipped++;
+                            continue;
+                        }
+                        File dest = new File(destDir, src.getName());
+                        int suffix = 2;
+                        while (dest.exists()) {
+                            if (dest.length() == src.length()
+                                    && sha256Hex(dest).equals(
+                                            sha256Hex(src))) {
+                                break; // identical copy already there
+                            }
+                            String base = src.getName().substring(0,
+                                    src.getName().length() - 4);
+                            dest = new File(destDir,
+                                    base + "-" + (suffix++) + ".apk");
+                        }
+                        if (!dest.exists()) {
+                            File temp = new File(destDir,
+                                    dest.getName() + ".tmp-"
+                                            + UUID.randomUUID());
+                            try {
+                                copyFile(src, temp, Long.MAX_VALUE);
+                                if (temp.length() != src.length()
+                                        || !sha256Hex(temp).equals(
+                                                sha256Hex(src))) {
+                                    throw new Exception(
+                                            "copy verification failed");
+                                }
+                                if (!temp.renameTo(dest)) {
+                                    throw new Exception(
+                                            "could not move clone file");
+                                }
+                            } finally {
+                                deleteQuietly(temp);
+                            }
+                        }
+                        // Verified copy in Documents: original goes.
+                        if (src.getCanonicalPath()
+                                .startsWith(internalRoot)
+                                && !src.delete()) {
+                            // Copy is safe; a leftover internal file
+                            // is harmless and cleaned by orphan scan.
+                        }
+                        moved.put(src.getAbsolutePath(),
+                                dest.getAbsolutePath());
+                    } catch (Throwable perFile) {
+                        skipped++; // original left untouched
+                    }
+                }
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("moved", moved);
+                o.put("skipped", skipped);
+                o.put("documentsAccess", true);
+                callback(callbackId, o);
+            } catch (Throwable e) {
+                callback(callbackId, error(
+                        "Clone file migration failed: " + errMsg(e)));
+            }
+        });
+    }
+
+    /** Which managed clone files still exist (user may delete or
+     *  move Documents files manually; records then show
+     *  incomplete, update-from-note still works). */
+    @JavascriptInterface
+    public void existingCloneFiles(String callbackId, String pathsJson) {
+        startBridgeThread("echo-existing-files", () -> {
+            try {
+                JSONArray arr = new JSONArray(
+                        pathsJson == null ? "[]" : pathsJson);
+                JSONArray existing = new JSONArray();
+                for (int i = 0; i < Math.min(arr.length(), 500); i++) {
+                    String raw = arr.optString(i, "");
+                    if (raw.trim().isEmpty()) continue;
+                    try {
+                        File file = canonicalUnderManaged(
+                                new File(raw));
+                        if (file.isFile() && file.length() > 0) {
+                            existing.put(raw);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("existing", existing);
+                callback(callbackId, o);
+            } catch (Throwable e) {
+                callback(callbackId, error(errMsg(e)));
+            }
+        });
+    }
+
+
+    /**
      * Delete EchoApp-managed clone APK files for a deleted record.
      * Input: JSON array of paths (only files under files/clones,
      * .apk only) and optionally the clone package whose
@@ -7411,7 +8025,7 @@ public class CloneBridge {
                 for (int i = 0; i < arr.length(); i++) {
                     String raw = arr.optString(i, "");
                     if (raw.trim().isEmpty()) continue;
-                    File file = canonicalUnder(clonesDir(), new File(raw));
+                    File file = canonicalUnderManaged(new File(raw));
                     if (file.isFile() && file.getName()
                             .toLowerCase(Locale.US).endsWith(".apk")
                             && file.delete()) {

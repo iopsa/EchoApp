@@ -21,6 +21,238 @@ let optionsTooLargeNotice = "";
 function safeGet(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
 function safeSet(key, value) { try { localStorage.setItem(key, value); return true; } catch (e) { return false; } }
 
+// --- Clone note (0.27.18) ---
+// Update/edit read a small internal note about the clone instead of
+// depending on the stored clone APK file. The note lives inside the
+// clone record (internal storage, Full backup carries it) and a
+// compact copy without icon image/key is stamped into the clone.
+// CLONE_NOTE_BEGIN
+const STAMP_OPTION_DROP = new Set(["replacementIconDataUri",
+  "splashImageDataUri", "drawableReplacements", "strippedImages",
+  "stampOptions", "stampName"]);
+function iconKindOf(o) {
+  o = o || {};
+  if (o.usePickedIcon) return "custom";
+  if (o.iconBadgeNumber > 0 || o.iconTintRgb >= 0 || o.iconGrayscale
+      || o.iconFlipHorizontal || o.iconRotateDegrees) return "edited";
+  return "original";
+}
+function buildCloneNote(rec) {
+  const o = (rec && rec.options && typeof rec.options === "object")
+    ? rec.options : null;
+  return {
+    v: 1,
+    name: rec.name || "",
+    originalPackage: rec.originalPackage || "",
+    number: rec.number || 1,
+    pkg: rec.pkg || "",
+    preset: (o && o.preset) || "custom",
+    iconKind: iconKindOf(o),
+    sourceVersionName: rec.sourceVersionName || "",
+    sourceVersionCode: rec.sourceVersionCode || 0,
+    signerFingerprint: rec.signerFingerprint || "",
+    options: o
+  };
+}
+function noteOptions(c) {
+  if (c && c.note && c.note.options
+      && typeof c.note.options === "object") return c.note.options;
+  return (c && c.options) || null;
+}
+// Compact stamp encoding: whitelisted options only, no icon image,
+// no splash/drawable images, no key material. Shrinks by dropping
+// bulky edit maps before giving up to a preset-only note.
+function stampOptionsString(options) {
+  const o = {};
+  Object.keys(options || {}).forEach(k => {
+    if (OPTION_WHITELIST.has(k) && !STAMP_OPTION_DROP.has(k)
+        && options[k] !== undefined) o[k] = options[k];
+  });
+  let text = JSON.stringify(o);
+  const dropOrder = ["hexReplacements", "stringEdits", "colorEdits",
+    "removeIntentFilters", "disableComponents", "removePermissions"];
+  for (const k of dropOrder) {
+    if (text.length <= 6000) break;
+    delete o[k];
+    text = JSON.stringify(o);
+  }
+  if (text.length > 6000) {
+    text = JSON.stringify({ preset: o.preset || "custom",
+      nativeHooksMode: o.nativeHooksMode || "essential" });
+  }
+  return text;
+}
+function parseStampOptions(text) {
+  if (typeof text !== "string" || !text || text.length > 8000) return null;
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (e) { return null; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const clean = {};
+  Object.keys(parsed).forEach(k => {
+    if (OPTION_WHITELIST.has(k) && !STAMP_OPTION_DROP.has(k)) {
+      clean[k] = parsed[k];
+    }
+  });
+  if (!Object.keys(clean).length) return null;
+  // 0.27.20: keep the custom-icon flag (the image itself is not
+  // stamped) so update/edit know to recover the icon from the
+  // installed clone instead of reverting to the original icon.
+  clean.usePickedIcon = parsed.usePickedIcon === true;
+  clean.replacementIconDataUri = "";
+  clean.splashImageDataUri = "";
+  clean.drawableReplacements = {};
+  return clean;
+}
+function roundedSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1048576) return Math.round(n / 1048576) + " MB";
+  if (n >= 1024) return Math.round(n / 1024) + " KB";
+  return n + " B";
+}
+const LOG_JARGON_RE = /whole-icon|anydpi|nodpi|task affinity|icon log:|icon entries|native libraries kept|package references rewritten|resource entries|vector layer|monochrome|density-scaled|signing key notice|device key certificate was encoded/i;
+function plainLogNotes(lines) {
+  const out = [];
+  const seen = new Set();
+  const push = t => {
+    const key = t.toLowerCase();
+    if (t && !seen.has(key)) { seen.add(key); out.push(t); }
+  };
+  (Array.isArray(lines) ? lines : []).forEach(raw => {
+    let line = String(raw || "").trim();
+    if (!line) return;
+    line = line.replace(/^Split [^:]+:\s*/, "");
+    if (/signature and Google checks cannot be bypassed/i.test(line)
+        || /may verify its signature or original package/i.test(line)) {
+      push("This app may check its signature or original package. "
+        + "If it refuses to run, that cannot be fixed locally.");
+      return;
+    }
+    if (/compatibility rule applied:\s*split-heavy/i.test(line)) {
+      push("Split-heavy app rule applied.");
+      return;
+    }
+    if (/^compatibility rule applied:/i.test(line)
+        || /^rule applied:/i.test(line)) {
+      push(line.replace(/^compatibility /i, "Compatibility "));
+      return;
+    }
+    if (LOG_JARGON_RE.test(line)) return;
+    if (/^(source:|preset:|signing key:|clone built:|package renamed|signed with|split part|no launcher icon|no icon entry|icon entries processed|compatibility: split part)/i
+        .test(line)) return;
+    push(line.length > 240 ? line.slice(0, 240) : line);
+  });
+  return out.slice(0, 12);
+}
+// Short human log shown on screen. Full technical lines are kept
+// separately (most recent clone only) for Export log.
+function cloneLogSummary(input) {
+  const c = input || {};
+  const lines = [];
+  lines.push((c.name || "Clone") + " — clone ready");
+  lines.push("Source: " + (c.originalPackage || "?")
+    + (c.sourceVersionName ? " " + c.sourceVersionName : ""));
+  lines.push("Clone: " + (c.pkg || "?"));
+  const parts = Number(c.parts) || ((c.splitCount || 0) + 1);
+  lines.push("Parts: " + parts
+    + (parts > 1 ? " (base + " + (parts - 1) + " splits)" : "")
+    + (c.sizeBytes ? ", " + roundedSize(c.sizeBytes) : ""));
+  const preset = c.preset
+    || (c.options && c.options.preset) || "custom";
+  lines.push("Preset: " + preset.charAt(0).toUpperCase()
+    + preset.slice(1));
+  lines.push("Icon: " + (c.iconReplaced
+    || iconKindOf(c.options) !== "original" ? "replaced" : "kept"));
+  if (c.signingKeyMode || c.signingValidYear) {
+    const signingLabel = c.signingKeyMode === "shared"
+      ? "EchoApp shared key"
+      : c.signingKeyMode === "software" ? "personal key"
+      : c.signingKeyMode === "device" ? "device key"
+      : (c.signingKeyMode || "key");
+    lines.push("Signing: " + signingLabel
+      + (c.signingValidYear
+        ? ", valid to " + c.signingValidYear : ""));
+  }
+  const notes = plainLogNotes(c.notes || c.warnings || c.log || []);
+  if (notes.length) {
+    lines.push("");
+    lines.push("Notes:");
+    notes.forEach(n => lines.push("- " + n));
+  }
+  return lines;
+}
+// --- Icon recovery from installed clone (0.27.20) ---
+// The custom icon image is not in the stamp and the internal note
+// is lost on uninstall, but the final icon is embedded in the
+// installed clone. Like App Cloner, read it back from there on
+// update/edit/export-rebuild instead of reverting to the original
+// icon. Fallback only: an explicit icon choice always wins.
+// ICON_RECOVERY_BEGIN
+function iconRecoveryNeeded(c, options) {
+  const o = options || {};
+  if (o.replacementIconDataUri) return false;
+  if (o.usePickedIcon) return true;
+  if (Array.isArray(o.strippedImages)
+      && o.strippedImages.includes("icon")) return true;
+  // Recovered record: stamp said custom/edited, or no options at
+  // all (pre-stamp clone) so appearance is preserved as-is. A
+  // recovered clone whose stamp says original icon is left alone
+  // so it keeps following the original app's icon.
+  if (c && c.recovered
+      && (!noteOptions(c) || iconKindOf(o) !== "original")) {
+    return true;
+  }
+  return false;
+}
+function applyRecoveredIcon(options, dataUri) {
+  options.usePickedIcon = true;
+  options.replacementIconDataUri = dataUri;
+  // The recovered image is the final rendered icon: badge, tint,
+  // grayscale, flip and rotate are already baked in, so clear
+  // them instead of applying them a second time.
+  options.iconBadgeNumber = 0;
+  options.iconTintRgb = -1;
+  options.iconGrayscale = false;
+  options.iconFlipHorizontal = false;
+  options.iconRotateDegrees = 0;
+  if (Array.isArray(options.strippedImages)) {
+    options.strippedImages = options.strippedImages
+      .filter(x => x !== "icon");
+    if (!options.strippedImages.length) {
+      delete options.strippedImages;
+    }
+  }
+  return options;
+}
+async function recoverIconFromInstalledClone(c, options, warnings) {
+  if (!c || !c.pkg || !iconRecoveryNeeded(c, options)) return false;
+  try {
+    const r = await bridgeCall("extractCloneIcon", c.pkg);
+    if (r && r.ok && typeof r.iconDataUri === "string"
+        && r.iconDataUri.startsWith("data:image/")) {
+      applyRecoveredIcon(options, r.iconDataUri);
+      if (warnings) {
+        warnings.push("Icon recovered from installed clone.");
+      }
+      return true;
+    }
+  } catch (e) { /* fall through to the plain note below */ }
+  if (warnings) {
+    warnings.push("Custom icon could not be recovered from the "
+      + "installed clone. Original icon used.");
+  }
+  return false;
+}
+function storedNoteOptions(options) {
+  const copy = Object.assign({}, options || {});
+  delete copy.stampOptions;
+  delete copy.stampName;
+  return copy;
+}
+// ICON_RECOVERY_END
+// CLONE_NOTE_END
+
 // Validate/coerce one stored record. Existing records keep all their fields;
 // entries that are not usable objects are dropped instead of crashing render.
 function sanitizeRecord(c) {
@@ -48,6 +280,11 @@ function sanitizeRecord(c) {
   if (!rec.path && rec.paths) rec.path = rec.paths.find(Boolean);
   rec.incomplete = c.incomplete === true
     || !!(rec.paths && rec.paths.some(x => !x));
+  // 0.27.17: record rebuilt from an installed clone (no local APK
+  // files, no saved options). Kept only while it has no paths;
+  // a later rebuild/update that restores files clears it.
+  rec.recovered = c.recovered === true && !rec.path
+    ? true : undefined;
   rec.splitNames = Array.isArray(c.splitNames)
     ? c.splitNames.filter(x => typeof x === "string").slice(0, 64)
         .map(x => x.slice(0, 200)) : undefined;
@@ -81,10 +318,14 @@ function sanitizeRecord(c) {
   rec.pendingSourceVersionName = capStr(c.pendingSourceVersionName, 100) || undefined;
   rec.pendingInstallConfirmed = c.pendingInstallConfirmed === true ? true : undefined;
   rec.options = null;
-  if (c.options && typeof c.options === "object" && !Array.isArray(c.options)) {
+  const rawOptions = (c.options && typeof c.options === "object"
+      && !Array.isArray(c.options)) ? c.options
+    : (c.note && c.note.options && typeof c.note.options === "object"
+      && !Array.isArray(c.note.options)) ? c.note.options : null;
+  if (rawOptions) {
     rec.options = {};
-    Object.keys(c.options).forEach(k => {
-      if (OPTION_WHITELIST.has(k)) rec.options[k] = c.options[k];
+    Object.keys(rawOptions).forEach(k => {
+      if (OPTION_WHITELIST.has(k)) rec.options[k] = rawOptions[k];
     });
   }
   if (rec.options) {
@@ -104,6 +345,17 @@ function sanitizeRecord(c) {
     ? c.log.filter(x => typeof x === "string").slice(-60)
         .map(x => x.length > 300 ? x.slice(0, 300) : x)
     : [];
+  // 0.27.18: short summary for screen; full technical log only on
+  // the most recent clone (enforced when a clone is built).
+  rec.logSummary = Array.isArray(c.logSummary)
+    ? c.logSummary.filter(x => typeof x === "string").slice(0, 40)
+        .map(x => x.slice(0, 500))
+    : undefined;
+  rec.fullLog = Array.isArray(c.fullLog) && c.fullLog.length
+    ? c.fullLog.filter(x => typeof x === "string").slice(-400)
+        .map(x => x.slice(0, 2000))
+    : undefined;
+  rec.note = buildCloneNote(rec);
   return rec;
 }
 const load = () => {
@@ -143,6 +395,9 @@ const MAX_ICON_IMAGE_CHARS = 1600000;
 let lastSaveStripped = [];
 function slimRecordForStorage(rec, aggressive) {
   const copy = JSON.parse(JSON.stringify(rec));
+  // Note options duplicate record options; stored once, the note
+  // is rehydrated from options on load (sanitizeRecord).
+  if (copy.note) delete copy.note.options;
   const o = copy.options;
   if (!o || typeof o !== "object") return copy;
   const perImage = aggressive ? 30000 : MAX_STORED_IMAGE_CHARS;
@@ -266,6 +521,7 @@ const BRIDGE_TIMEOUTS_MS = {
   createClone: 3600000,
   mirrorState: 60000, loadMirror: 60000, storageInfo: 60000,
   cleanupOrphans: 300000, scanOrphanClones: 300000,
+  scanInstalledClones: 120000, openInstalledApp: 60000,
   clearKeyWarning: 60000, applyImportedBackupKey: 300000,
   clearPendingInstall: 60000,
   checkForUpdate: 60000,
@@ -529,9 +785,18 @@ function toast(message) {
 function capLog(lines) {
   if (!Array.isArray(lines)) return [];
   // Keep the tail: errors and warnings land at the end of the log.
-  return lines.slice(-60).map(l => {
-    const text = String(l);
-    return text.length > 300 ? text.slice(0, 100) + "…" + text.slice(-197) : text;
+  // No mid-line ellipsis: a cut line reads as broken information.
+  return lines.slice(-60).map(l => String(l).slice(0, 500));
+}
+function capFullLog(lines) {
+  if (!Array.isArray(lines)) return [];
+  return lines.slice(-400).map(l => String(l).slice(0, 2000));
+}
+// Full technical log is kept for the most recent clone only;
+// every other record keeps just its short summary.
+function keepFullLogOnlyFor(list, pkg) {
+  (list || []).forEach(rec => {
+    if (rec.pkg !== pkg) delete rec.fullLog;
   });
 }
 let currentLogClone = null;
@@ -550,22 +815,37 @@ function exportAppFileName(c) {
 function showCloneLog(c) {
   currentLogClone = c;
   const exportStatus = $("log-export-app-status");
+  const exportBtn = $("log-export-app");
+  const hasFiles = (c.paths || [c.path]).filter(Boolean).length > 0;
+  // Export works from stored files, or by rebuilding from the
+  // clone note + installed original (0.27.18).
+  const canRebuild = !!(c.originalPackage && noteOptions(c));
+  if (exportBtn) exportBtn.hidden = !(hasFiles || canRebuild);
   if (exportStatus) {
-    exportStatus.textContent =
-      "Saves to Documents/EchoApp/Apps/" + exportAppFileName(c);
+    exportStatus.hidden = !(hasFiles || canRebuild);
+    exportStatus.textContent = hasFiles
+      ? "Saves to Documents/EchoApp/Apps/" + exportAppFileName(c)
+      : canRebuild
+        ? "Rebuilds from clone note, saves to Documents/EchoApp/Apps/"
+          + exportAppFileName(c)
+        : "";
   }
+  const editBtn = $("log-edit-clone");
+  if (editBtn) editBtn.hidden = !c.originalPackage;
   const saveBtn = $("log-save-rule");
   if (saveBtn) {
-    const canSave = !!(c.originalPackage && c.options);
+    const canSave = !!(c.originalPackage && noteOptions(c));
     saveBtn.hidden = !canSave;
     if (canSave) saveBtn.textContent = "Save as rule";
   }
   $("log-title").textContent = "Clone log — " + c.name + " #" + c.number;
-  $("log-body").textContent = (((c.lastFailure
-      ? ["Last failure: " + c.lastFailure] : []).concat(c.log || []).length)
-    ? (c.lastFailure ? ["Last failure: " + c.lastFailure] : [])
-        .concat(c.log || []).join("\n")
-    : "No log for this clone.") + "\n" + iconDiagText();
+  const summary = (Array.isArray(c.logSummary) && c.logSummary.length)
+    ? c.logSummary
+    : cloneLogSummary(Object.assign({}, c, {
+        options: noteOptions(c), log: c.log || [] }));
+  $("log-body").textContent = (c.lastFailure
+    ? ["Last failure: " + c.lastFailure, ""] : [])
+    .concat(summary).join("\n");
   $("log-modal").hidden = false;
   openModal("log-modal");
   $("log-close").focus();
@@ -682,7 +962,13 @@ function go(screen) {
   if (heading) heading.focus({ preventScroll: true });
   updateHomeCounts();
   if (screen === "settings") refreshStoragePanel();
-  if (screen === "clones") { try { renderClones(); } catch (e) { /* keep nav working */ } checkCloneUpdates(); }
+  if (screen === "clones") {
+    try { renderClones(); } catch (e) { /* keep nav working */ }
+    checkCloneUpdates();
+    // Fresh install (no records): offer installed clones once;
+    // dismissal is remembered, manual scan lives in Settings.
+    if (!load().length) offerInstalledCloneDetection(false);
+  }
   if (screen === "apps" && typeof loadApps === "function") loadApps(false);
 }
 document.querySelectorAll("[data-go]").forEach(el => el.addEventListener("click", () => { if (!busy && !setupLocked) go(el.dataset.go); }));
@@ -974,6 +1260,8 @@ $("create-clone").addEventListener("click", async () => {
             versionCode: versionDecision.versionCode
           });
         }
+        buildOptions = Object.assign({}, buildOptions,
+          { stampName: name });
         const r = await bridgeCall("createClone", name, num, newPkg, JSON.stringify(buildOptions));
         if (!r.ok) {
           persistLastFailure(newPkg, friendlyError(r.error));
@@ -999,7 +1287,18 @@ $("create-clone").addEventListener("click", async () => {
         const fullLog = editLogLine.concat(
           engineLog.some(l => String(l).includes("Compatibility rule"))
             ? engineLog : ruleLogLine.concat(engineLog));
+        const logSummary = cloneLogSummary({
+          name, originalPackage: r.originalPackage || picked.packageName,
+          sourceVersionName: r.sourceVersionName || picked.versionName || "",
+          pkg: r.packageName, parts: (r.splitCount || 0) + 1,
+          sizeBytes: r.sizeBytes, preset: options.preset,
+          options, iconReplaced: r.iconReplaced,
+          signingKeyMode: r.signingKeyMode,
+          signingValidYear: r.signingValidYear,
+          notes: fullLog.concat(r.warnings || [])
+        });
         const list = load();
+        keepFullLogOnlyFor(list, r.packageName);
         if (editRecord) {
           const fresh = list.find(c => c.pkg === newPkg) || editRecord;
           upsertRecord(list, mergeEditedRecord(fresh, {
@@ -1012,9 +1311,11 @@ $("create-clone").addEventListener("click", async () => {
             iconDataUri: (options.usePickedIcon && options.replacementIconDataUri)
               || picked.sourceIcon || fresh.iconDataUri,
             incomplete: false,
+            recovered: undefined,
             options,
-            log: capLog((fresh.log || []).concat(
-              ["— Edit " + new Date().toLocaleString() + " —"], fullLog))
+            logSummary,
+            fullLog: capFullLog(fullLog),
+            log: capLog(logSummary)
           }));
         } else {
           list.push({
@@ -1029,7 +1330,9 @@ $("create-clone").addEventListener("click", async () => {
               || picked.sourceIcon || undefined,
             signerFingerprint: keyFingerprint || undefined,
             options,
-            log: capLog(fullLog)
+            logSummary,
+            fullLog: capFullLog(fullLog),
+            log: capLog(logSummary)
           });
         }
         // Saving must never block the installer: the clone APK already exists.
@@ -1112,7 +1415,25 @@ let cloneVersions = {}; // originalPackage -> installed version info
 let checkingUpdates = false;
 
 function cloneUpdateInfo(c) {
-  if (!c.originalPackage || !c.options || !(c.sourceVersionCode > 0)) {
+  // 0.27.18: update reads the clone note, not the stored APK.
+  // A recovered clone whose stamp carried options can update too;
+  // signer mismatch still blocks until the old key is imported.
+  if (c.signerFingerprint && keyFingerprint
+      && normalizeFingerprint(c.signerFingerprint)
+        !== normalizeFingerprint(keyFingerprint)
+      && (c.recovered || !c.path)) {
+    return { updatable: false,
+      reason: "Different signing key. Recreate this clone to "
+        + "move it to the EchoApp shared key. Clone data is "
+        + "not carried over." };
+  }
+  if (!c.originalPackage || !noteOptions(c)
+      || !(c.sourceVersionCode > 0)) {
+    if (c.recovered) {
+      return { updatable: false,
+        reason: "Recovered from installed clone. Recreate once "
+          + "to enable updates." };
+    }
     return { updatable: false, reason: "Recreate once to enable updates." };
   }
   const v = cloneVersions[c.originalPackage];
@@ -1127,6 +1448,7 @@ function cloneUpdateInfo(c) {
 
 async function checkCloneUpdates() {
   if (checkingUpdates || busy) { badgeRecheckQueued = true; return; }
+  refreshCloneFilePresence();
   const records = load();
   const originals = [...new Set(records.map(c => c.originalPackage).filter(Boolean))];
   // Also ask about clones with a pending update or an unconfirmed
@@ -1282,10 +1604,22 @@ async function updateOneClone(c, onProgress) {
   const sel = await bridgeCallP("selectInstalledApp",
     pr => onProgress && onProgress({ pct: 3 + (pr.pct || 0) * 0.22,
       label: pr.label || "Copying app…" }), c.originalPackage);
-  if (!sel.ok) return { ok: false, error: sel.error };
-  const options = Object.assign({}, c.options);
-  if (options.iconBadgeNumber > 0) options.iconBadgeNumber = c.number;
+  if (!sel.ok) {
+    const missing = /not (found|installed)|no such|unknown package/i
+      .test(String(sel.error || ""));
+    return { ok: false, error: missing
+      ? "Original app is not installed anymore. Install "
+        + c.originalPackage + " again to update this clone."
+      : sel.error };
+  }
+  const options = Object.assign({}, noteOptions(c) || {});
   const warnings = [];
+  // 0.27.20: no custom icon image in the note (recovered record
+  // or stripped) — take the icon from the installed clone itself.
+  await recoverIconFromInstalledClone(c, options, warnings);
+  options.stampOptions = stampOptionsString(options);
+  options.stampName = c.name;
+  if (options.iconBadgeNumber > 0) options.iconBadgeNumber = c.number;
   if (sel.warnings && sel.warnings.length) warnings.push(...sel.warnings);
   if (Array.isArray(options.strippedImages) && options.strippedImages.length) {
     warnings.push("Stored " + options.strippedImages.join(", ")
@@ -1321,16 +1655,33 @@ async function updateOneClone(c, onProgress) {
     rec.splitNames = sel.splitNames || rec.splitNames || [];
     rec.signerFingerprint = keyFingerprint || rec.signerFingerprint;
     rec.incomplete = false;
-    if (sel.sourceIcon) rec.iconDataUri = sel.sourceIcon;
+    rec.recovered = undefined;
+    // Store the options actually built with, so a recovered icon
+    // lands in the internal note for later updates.
+    rec.options = storedNoteOptions(options);
+    if (options.usePickedIcon && options.replacementIconDataUri) {
+      rec.iconDataUri = options.replacementIconDataUri;
+    } else if (sel.sourceIcon) rec.iconDataUri = sel.sourceIcon;
     delete rec.lastFailure;
     clearLastFailure(c.pkg);
     invalidateIconCache(c.pkg);
-    rec.log = capLog((rec.log || []).concat(
-      ["— Update " + new Date().toLocaleString() + " —"],
-      (options.ruleId
+    const fullLog = (options.ruleId
       && !(r.log || []).some(l => String(l).includes("Compatibility rule"))
       ? ["Compatibility rule applied: " + (options.ruleName || options.ruleId)
-         + " (" + options.ruleId + ")."] : []).concat(r.log || [])));
+         + " (" + options.ruleId + ")."] : []).concat(r.log || []);
+    rec.logSummary = cloneLogSummary({
+      name: rec.name, originalPackage: rec.originalPackage,
+      sourceVersionName: newSourceName, pkg: rec.pkg,
+      parts: (r.splitCount || 0) + 1, sizeBytes: r.sizeBytes,
+      preset: options.preset, options,
+      iconReplaced: r.iconReplaced,
+      signingKeyMode: r.signingKeyMode,
+      signingValidYear: r.signingValidYear,
+      notes: fullLog.concat(warnings)
+    });
+    rec.fullLog = capFullLog(fullLog);
+    rec.log = capLog(rec.logSummary);
+    keepFullLogOnlyFor(list, rec.pkg);
     if (!save(list)) warnings.push("Record not saved (storage full).");
     else if (saveWarningText(c.pkg)) warnings.push(saveWarningText(c.pkg).trim());
   }
@@ -1390,7 +1741,9 @@ async function updateClones(records) {
       .map(c => c.signerFingerprint).filter(Boolean))];
     if (keyFingerprint && fps.some(fp => normalizeFingerprint(fp) !== normalizeFingerprint(keyFingerprint))) {
       const choice = await choiceDialog("Different signing key",
-        "Different key. Updates cannot install over old clones. Continue?",
+        "Old clones were signed with a different key. Updates "
+        + "cannot install over them; recreate them to move to "
+        + "the EchoApp shared key. Continue anyway?",
         [{ label: "Cancel", value: null },
          { label: "Continue", value: "yes", primary: true }]);
       if (choice !== "yes") return;
@@ -1599,7 +1952,14 @@ async function editClone(c) {
       "Loading saved options…",
       async () => {
         const r = await bridgeCall("selectInstalledApp", c.originalPackage);
-        if (!r.ok) { toast(friendlyError(r.error)); return; }
+        if (!r.ok) {
+          toast(/not (found|installed)|no such|unknown package/i
+            .test(String(r.error || ""))
+            ? "Original app is not installed anymore. Install "
+              + c.originalPackage + " again to edit this clone."
+            : friendlyError(r.error));
+          return;
+        }
         applyPicked(r);
         editingClonePkg = c.pkg;
         $("clone-name").value = c.name || "";
@@ -1607,7 +1967,12 @@ async function editClone(c) {
         $("pkg-reset-auto").hidden = !pkgEdited;
         setCloneNumber(c.number);
         $("pkg-preview").value = c.pkg;
-        applySavedOptions(c.options || {});
+        const editOptions = Object.assign({}, noteOptions(c) || {});
+        // 0.27.20: prefill the icon from the installed clone when
+        // the note has no custom image; the user can still change
+        // or reset it explicitly in the editor.
+        await recoverIconFromInstalledClone(c, editOptions, null);
+        applySavedOptions(editOptions);
         $("num-hint").textContent = "Editing echo" + c.number + ". Pick a free number for a new clone.";
         $("create-status").textContent = "Editing echo" + c.number + ". Tap the round button to update.";
         updateEditBanner();
@@ -1662,6 +2027,12 @@ function renderClones() {
     meta.append(title, pkg);
     const info = infoByPkg.get(c.pkg);
     const failed = /fail/i.test(c.status || "") || !!c.lastFailure;
+    if (c.recovered) {
+      const pill = document.createElement("span");
+      pill.className = "status-pill";
+      pill.textContent = "recovered";
+      meta.appendChild(pill);
+    }
     if (c.incomplete) {
       const pill = document.createElement("span");
       pill.className = "update-pill";
@@ -1715,7 +2086,28 @@ function renderClones() {
     actions.className = "clone-actions";
     const cloneInstalled = cloneVersions[c.pkg]
       ? cloneVersions[c.pkg].installed === true : null;
-    if (info.available) {
+    if (c.recovered && info.available) {
+      // 0.27.18: stamp options recovered, update from the note.
+      const upd = document.createElement("button");
+      upd.className = "update-btn";
+      upd.textContent = "Update";
+      upd.setAttribute("aria-label", "Update " + c.name + " #" + c.number + " (" + c.pkg + ")");
+      upd.addEventListener("click", () => updateClones([c]));
+      actions.appendChild(upd);
+    } else if (c.recovered) {
+      const open = document.createElement("button");
+      open.textContent = "Open";
+      open.setAttribute("aria-label",
+        "Open " + c.name + " #" + c.number + " (" + c.pkg + ")");
+      open.addEventListener("click", async () => {
+        if (busy) return;
+        try {
+          const r = await bridgeCall("openInstalledApp", c.pkg);
+          if (!r.ok) toast(friendlyError(r.error));
+        } catch (e) { toast(friendlyError(e)); }
+      });
+      actions.appendChild(open);
+    } else if (info.available) {
       const upd = document.createElement("button");
       upd.className = "update-btn";
       upd.textContent = "Update";
@@ -1769,11 +2161,17 @@ function renderClones() {
     del.setAttribute("aria-label", "Delete " + c.name + " #" + c.number + " (" + c.pkg + ")");
     del.addEventListener("click", async () => {
       if (busy) return;
-      const choice = await choiceDialog("Delete clone record?",
-        "Delete record for " + c.name + " #" + c.number + "? The installed clone stays. You can also delete its APK files.",
-        [{ label: "Cancel", value: null },
-         { label: "Delete record only", value: "record" },
-         { label: "Delete record + APK files", value: "files", danger: true }]);
+      const choice = c.recovered
+        ? await choiceDialog("Delete clone record?",
+            "Delete record for " + c.name + " #" + c.number
+              + "? The installed clone stays.",
+            [{ label: "Cancel", value: null },
+             { label: "Delete record", value: "record", danger: true }])
+        : await choiceDialog("Delete clone record?",
+            "Delete record for " + c.name + " #" + c.number + "? The installed clone stays. You can also delete its APK files.",
+            [{ label: "Cancel", value: null },
+             { label: "Delete record only", value: "record" },
+             { label: "Delete record + APK files", value: "files", danger: true }]);
       if ((choice !== "record" && choice !== "files") || busy) return;
       const l = load();
       const idx = l.findIndex(x => x.pkg === c.pkg);
@@ -1781,6 +2179,9 @@ function renderClones() {
       const removed = l[idx];
       l.splice(idx, 1);
       if (!save(l)) { toast("Could not delete (storage full)."); renderClones(); return; }
+      // A deleted recovered record must not be re-offered by the
+      // next automatic installed-clone scan (manual scan can).
+      if (removed.recovered) dismissDetectedClones([removed.pkg]);
       deleteLearnedRuleIfOrphaned(removed.originalPackage, l);
       let fileNote = "";
       if (choice === "files") {
@@ -1824,7 +2225,7 @@ const iconCacheJs = new Map(); // access-order LRU, cap 2000 (all apps)
 // Cache hits completed synchronously and loadIcon's isConnected guard
 // discarded the icon, leaving letters. Rows are now appended first.
 // Cache is versioned and failures/invalid URIs are never cached.
-const ICON_CACHE_VERSION = "v2-0.27.16";
+const ICON_CACHE_VERSION = "v2-0.27.20";
 try {
   if (localStorage.getItem("echoapp-icon-cache-version") !== ICON_CACHE_VERSION) {
     iconCacheJs.clear();
@@ -1891,7 +2292,13 @@ function buildExportLogText(records, iconDiag, exportedAt, echoVersion,
       + (o.preset ? ", preset: " + clean(o.preset) : ""));
     if (c.lastFailure) lines.push("Last failure: " + clean(c.lastFailure));
     lines.push("--- Log ---");
-    const log = Array.isArray(c.log) ? c.log : [];
+    // Full technical log exists only for the most recent clone;
+    // older clones export their short summary.
+    const log = (Array.isArray(c.fullLog) && c.fullLog.length)
+      ? c.fullLog
+      : (Array.isArray(c.logSummary) && c.logSummary.length)
+        ? c.logSummary
+        : (Array.isArray(c.log) ? c.log : []);
     if (!log.length) lines.push("(no log lines)");
     log.forEach(l => lines.push(clean(l)));
   });
@@ -2219,13 +2626,24 @@ function renderApps() {
       split.textContent = "Split app · " + (a.splitCount + 1) + " parts";
       meta.appendChild(split);
     }
+    const risk = cloneRisk(a);
+    if (risk.risky) {
+      const badge = document.createElement("span");
+      badge.className = "app-risk";
+      badge.innerHTML = CLONE_RISK_TRIANGLE;
+      const text = document.createElement("span");
+      text.textContent = risk.reason;
+      badge.appendChild(text);
+      meta.appendChild(badge);
+    }
     const chevron = document.createElement("span");
     chevron.className = "chevron";
     chevron.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
     li.append(iconBox, meta, chevron);
     li.tabIndex = 0;
     li.setAttribute("role", "button");
-    li.setAttribute("aria-label", "Clone " + a.label + ", " + a.packageName);
+    li.setAttribute("aria-label", "Clone " + a.label + ", " + a.packageName
+      + (risk.risky ? ". Warning: may refuse clones" : ""));
     li.addEventListener("click", () => selectApp(a));
     li.addEventListener("keydown", e => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectApp(a); }
@@ -2381,7 +2799,7 @@ try { applySettings(); } catch (e) { /* init must not stop script */ }
 // https GitHub URLs, exact asset names); native re-checks every
 // value and verifies the SHA-256 before opening the installer.
 const UPDATE_INFO = {
-  currentVersion: "0.27.16",
+  currentVersion: "0.27.20",
   source: "github.com/iopsa/EchoApp"
 };
 function parseVersionParts(v) {
@@ -2601,6 +3019,11 @@ try {
 // --- Stage 7 clone options ---
 
 function collectOptions(num) {
+  const collected = collectOptionsRaw(num);
+  collected.stampOptions = stampOptionsString(collected);
+  return collected;
+}
+function collectOptionsRaw(num) {
   const removePermissions = Array.from(selectedPermissions);
   const matchedRule = appliedRule && picked
     ? matchRule(picked.packageName, picked) : null;
@@ -3116,7 +3539,10 @@ async function refreshKeyStatus() {
   try {
     const r = await bridgeCall("signingKeyInfo");
     if (gen !== keyStatusGen || !r.ok) return;
-    keyMode = r.mode === "software" ? "software" : "device";
+    keyMode = ["shared", "software", "device"].includes(r.mode)
+      ? r.mode : "shared";
+    const sharedBtn = $("use-shared-key");
+    if (sharedBtn) sharedBtn.hidden = keyMode === "shared";
     keyFingerprint = r.fingerprint || "";
     keyHasExportable = !!r.hasExportableKey;
     // No toast for key warnings: the persisted fallback note
@@ -3378,6 +3804,58 @@ function matchRule(packageName, meta) {
   });
   return best;
 }
+// 0.27.20: clone-risk warning triangle in the Apps list. Apps
+// stay visible and tappable; risky ones (banking/finance/payment
+// categories from the bundled warning rules, payment keywords, or
+// Play Integrity / licensing meta-data signals from the bridge)
+// get a small triangle + "May refuse clones". Honest heuristic
+// only: a false positive never blocks cloning. Results cached
+// per package+version so the list stays fast; no dex scanning.
+// CLONE_RISK_BEGIN
+const CLONE_RISK_KEYWORDS = ["payment", "pay", "ewallet",
+  "mbanking", "banking", "fintech"];
+const cloneRiskCache = new Map();
+function cloneRisk(app, rules) {
+  const pkg = String((app && app.packageName) || "").toLowerCase();
+  if (!pkg) return { risky: false, reason: "" };
+  const cacheKey = pkg + "|" + ((app && app.versionCode) || "");
+  if (!rules && cloneRiskCache.has(cacheKey)) {
+    return cloneRiskCache.get(cacheKey);
+  }
+  let risky = false;
+  const signals = (app && app.riskSignals) || [];
+  if (signals.includes("integrity")
+      || signals.includes("licensing")) {
+    risky = true;
+  }
+  if (!risky) {
+    risky = CLONE_RISK_KEYWORDS.some(k => keywordMatches(pkg, k));
+  }
+  if (!risky) {
+    risky = (rules || BUNDLED_RULES).some(rule => {
+      if (!rule.warningOnly) return false;
+      const pat = (rule.package || "").toLowerCase();
+      if (!pat) return false;
+      if (rule.match === "exact") return pkg === pat;
+      if (rule.match === "prefix") return pkg.startsWith(pat);
+      if (rule.match === "contains") {
+        return keywordMatches(pkg, pat);
+      }
+      return false;
+    });
+  }
+  const result = { risky,
+    reason: risky ? "May refuse clones" : "" };
+  if (!rules) cloneRiskCache.set(cacheKey, result);
+  return result;
+}
+const CLONE_RISK_TRIANGLE = '<svg viewBox="0 0 24 24" fill="none" '
+  + 'stroke="currentColor" stroke-width="2.2" '
+  + 'stroke-linecap="round" stroke-linejoin="round" '
+  + 'aria-hidden="true"><path d="M12 3.5 22 20.5H2z"/>'
+  + '<path d="M12 10v4.5"/><circle cx="12" cy="17.4" r="0.4" '
+  + 'fill="currentColor"/></svg>';
+// CLONE_RISK_END
 function clearAppliedRule() {
   appliedRule = null;
   const banner = $("rule-banner");
@@ -3475,6 +3953,66 @@ function deleteLearnedRuleIfOrphaned(originalPackage, remainingRecords) {
     && x.package.toLowerCase() === wanted));
   if (kept.length !== rules.length) saveUserRules(kept);
 }
+// 0.27.20: stamp recovery also restores the learned rule. When
+// detection/orphan rebuild recovers clones carrying stamp options
+// and no learned exact rule exists for the original package yet,
+// seed one from the stamp (same shape as auto-save) so a future
+// new clone of that original gets the recovered config after
+// reinstall. An existing learned rule is never overwritten;
+// bundled rules are untouched. Several recovered clones of one
+// original: the most recently installed/updated wins, ties break
+// deterministically by package then number. Deleting the last
+// clone still cleans the rule (deleteLearnedRuleIfOrphaned).
+// STAMP_RULE_SEED_BEGIN
+function recoveredRecordTime(rec) {
+  const times = [Number(rec && rec.lastUpdateTime) || 0,
+    Date.parse(rec && rec.updated) || 0,
+    Date.parse(rec && rec.created) || 0];
+  return Math.max(...times);
+}
+function planSeededLearnedRules(records, existingRules) {
+  const existing = new Set((existingRules || [])
+    .filter(x => x && x.match === "exact"
+      && typeof x.package === "string")
+    .map(x => x.package.toLowerCase()));
+  const byOriginal = new Map();
+  (Array.isArray(records) ? records : []).forEach(rec => {
+    if (!rec || typeof rec.originalPackage !== "string"
+        || !PKG_RE.test(rec.originalPackage)) return;
+    const options = noteOptions(rec);
+    if (!options || typeof options !== "object"
+        || !Object.keys(options).length) return;
+    const key = rec.originalPackage.toLowerCase();
+    if (existing.has(key)) return;
+    if (!byOriginal.has(key)) byOriginal.set(key, []);
+    byOriginal.get(key).push(rec);
+  });
+  const plan = [];
+  [...byOriginal.keys()].sort().forEach(key => {
+    const candidates = byOriginal.get(key).slice().sort((a, b) =>
+      recoveredRecordTime(b) - recoveredRecordTime(a)
+      || String(a.pkg).localeCompare(String(b.pkg))
+      || (a.number || 0) - (b.number || 0));
+    const winner = candidates[0];
+    plan.push({ packageName: winner.originalPackage,
+      options: noteOptions(winner), name: winner.name });
+  });
+  return plan;
+}
+function seedLearnedRulesFromRecovered(records) {
+  try {
+    const plan = planSeededLearnedRules(records, loadUserRules());
+    let seeded = 0;
+    plan.forEach(p => {
+      if (saveLearnedRule(p.packageName, p.options,
+          "Restored from a recovered clone note.", p.name)) {
+        seeded++;
+      }
+    });
+    return seeded;
+  } catch (e) { return 0; }
+}
+// STAMP_RULE_SEED_END
 // Known failure patterns -> a safer rule the user can save (and apply now).
 function suggestRuleFromError(errorText, options) {
   const text = String(errorText || "").toLowerCase();
@@ -3571,7 +4109,7 @@ function friendlyError(raw) {
   if (/certificate.*(expired|not yet valid)|expired.*certificate|cert.*expired/.test(t))
     return "Signing key expired. A new key is made on next clone.";
   if (/signature mismatch|signatures do not match|install_failed_update_incompatible|incompatible.*signature/.test(t))
-    return "Different signing key. Uninstall old clone, or import its key.";
+    return "Different signing key. Recreate the clone to move it to the shared key.";
   if (/resources\.arsc|arsc|string pool/.test(t))
     return "Cannot read app resources. Try Safe, no icon edits.";
   if (/merge|merged/.test(t) && /split/.test(t))
@@ -3702,7 +4240,7 @@ function updateVectorWarning() {
 }
 $("log-save-rule").addEventListener("click", async () => {
   const c = currentLogClone;
-  if (!c || !c.originalPackage || !c.options) return;
+  if (!c || !c.originalPackage || !noteOptions(c)) return;
   const existing = loadUserRules().find(x => x.match === "exact"
     && x.package.toLowerCase() === c.originalPackage.toLowerCase());
   if (existing) {
@@ -3712,7 +4250,7 @@ $("log-save-rule").addEventListener("click", async () => {
        { label: "Replace rule", value: "yes", primary: true }]);
     if (choice !== "yes") return;
   }
-  const saved = saveLearnedRule(c.originalPackage, c.options);
+  const saved = saveLearnedRule(c.originalPackage, noteOptions(c));
   toast(saved ? "Rule saved for " + c.originalPackage + "."
     : "Rule not saved. Storage full.");
   if (saved) closeLogModal();
@@ -3961,7 +4499,8 @@ function importRecordsPayload(content, apkPaths) {
       splitNames: Array.isArray(rec.splitNames) ? rec.splitNames : undefined,
       signerFingerprint: typeof rec.signerFingerprint === "string"
         ? rec.signerFingerprint.slice(0, 200) : undefined,
-      options: sanitizeImportedOptions(rec.options),
+      options: sanitizeImportedOptions(rec.options
+        || (rec.note && rec.note.options)),
       log: capLog(rec.log)
     };
     if (bundlePaths && bundlePaths.length) {
@@ -4002,90 +4541,9 @@ function importRecordsPayload(content, apkPaths) {
     keptBundlePkgs };
 }
 
-$("full-backup-import").addEventListener("click", async () => {
-  try {
-    const result = await withLoading("Importing full backup…",
-      "Pick a backup file.", async () => {
-        const r = await bridgeCall("importCloneBundle");
-        if (!r.ok) { toast(friendlyError(r.error)); return; }
-        // Bundle APKs are extracted to a staging directory first.
-        // Only packages whose record is actually kept (added or
-        // overwritten) are moved into clones/imported; invalid,
-        // skipped and record-less APKs are deleted with the staging
-        // directory, so they cannot orphan or block a re-import.
-        const stagingDir = r.stagingDir || "";
-        const bundleWarnings = Array.isArray(r.warnings) ? r.warnings : [];
-        const outcome = importRecordsPayload(r.content, r.apkPaths || {});
-        if (!outcome || !outcome.saved) {
-          if (stagingDir) {
-            try { await bridgeCall("discardBundleImport", stagingDir); }
-            catch (e) { /* staging is cleaned on next startup */ }
-          }
-          if (outcome) {
-            $("bundle-status").textContent = outcome.summary;
-            toast(outcome.summary);
-          }
-          return;
-        }
-        let finalizeNote = "";
-        let finalizeResult = null;
-        if (stagingDir) {
-          try {
-            const fin = await bridgeCall("finalizeBundleImport", stagingDir,
-              JSON.stringify((outcome.keptBundlePkgs || []).map(pkg => ({
-                pkg,
-                // Full count incl. trailing incomplete placeholders.
-                parts: Array.isArray((r.apkPaths || {})[pkg])
-                  ? r.apkPaths[pkg].length : 0
-              }))));
-            finalizeResult = fin;
-            if (fin.ok && fin.apkPaths) {
-              // Point kept records at their final imported paths.
-              const list = load();
-              let changed = false;
-              Object.keys(fin.apkPaths).forEach(pkg => {
-                const rec = list.find(x => x.pkg === pkg);
-                const paths = fin.apkPaths[pkg];
-                if (rec && Array.isArray(paths) && paths.length) {
-                  rec.paths = paths.map(x => typeof x === "string" ? x : "");
-                  rec.path = rec.paths.find(Boolean);
-                  rec.incomplete = rec.paths.some(x => !x);
-                  rec.splitCount = paths.length - 1;
-                  changed = true;
-                }
-              });
-              if (changed) save(list);
-              if (fin.warnings && fin.warnings.length) {
-                finalizeNote = " " + fin.warnings.join(" ");
-              }
-            } else {
-              finalizeNote = " Backup APKs could not be moved into "
-                + "place. Re-import to retry.";
-            }
-          } catch (e) {
-            finalizeNote = " Backup APKs could not be moved into "
-              + "place. Re-import to retry.";
-          }
-        }
-        renderClones();
-        const extrasInput = Object.assign({}, r);
-        if (finalizeResult && finalizeResult.hasEncryptedKey) {
-          extrasInput.hasEncryptedKey = true;
-        }
-        const extraNote = await handleBundleExtras(extrasInput);
-        const warnNote = (extraNote ? extraNote + " " : "")
-          + (bundleWarnings.length ? bundleWarnings.join(" ") : "");
-        $("bundle-status").textContent = outcome.summary
-          + (outcome.withApk
-            ? " " + outcome.withApk + " clone APK(s) ready to install."
-            : " No APKs in backup. Update or recreate clones to install.")
-          + warnNote + finalizeNote;
-        toast(outcome.summary + warnNote + finalizeNote);
-      });
-    if (result && result.skipped) toast("Please wait.");
-  } catch (e) { toast(friendlyError(e)); }
-});
-
+// Full backup removed in 0.27.19 (user choice): shared key
+// needs no backup, clones recover via detection + stamp,
+// clone files live in Documents/EchoApp/Apps.
 
 // --- Loop round 2 iteration 1: storage mirror, preflight, UX ---
 function datedName(base, ext) {
@@ -4336,16 +4794,9 @@ async function ensureInstallPermission() {
   return choice === "build";
 }
 async function warnFirstDeviceKey() {
-  try { await refreshKeyStatus(); } catch (e) { /* preview */ }
-  if (keyMode === "device" && !keyFingerprint
-      && !safeGet("echoapp-device-key-warned")) {
-    const choice = await choiceDialog("First clone signing key",
-      "New signing key will be created. Back up if changing phones.",
-      [{ label: "Cancel", value: null },
-       { label: "Create key and clone", value: "yes", primary: true }]);
-    if (choice !== "yes") return false;
-    safeSet("echoapp-device-key-warned", "1");
-  }
+  // Retired in 0.27.19: clones are signed with the embedded
+  // EchoApp shared key by default; no key is created and no
+  // backup is needed for updates after reinstall.
   return true;
 }
 async function preflightCreate() {
@@ -4400,7 +4851,7 @@ $("log-export").addEventListener("click", async () => {
       keyWarningNote);
     const r = await bridgeCall("exportLog", text);
     const msg = r && r.ok
-      ? "Log saved to Documents/EchoApp/file.log."
+      ? "Log saved to " + (r.path || "Documents/EchoApp") + "."
       : friendlyError(r && r.error ? r.error : "Export failed.");
     if (status) status.textContent = msg;
     toast(msg);
@@ -4429,6 +4880,148 @@ $("storage-cleanup").addEventListener("click", async () => {
     refreshStoragePanel();
   } catch (e) { toast(friendlyError(e)); }
 });
+// --- Installed-clone detection (0.27.17) ---
+// After EchoApp uninstall/reinstall its records are gone, but the
+// clones stay installed. The bridge scans installed packages for
+// the echoapp.clone metadata stamp or the (original).echo<N>
+// package shape; records are rebuilt from what Android reports.
+// Config/options and the signing key cannot be recovered this way.
+// INSTALLED_CLONES_BEGIN
+const DETECTED_DISMISSED_KEY = "echoapp-detected-dismissed";
+function parseEchoClonePackage(pkg) {
+  if (typeof pkg !== "string" || pkg === "echo.celestine.app") return null;
+  const match = pkg.match(/^(.+)\.echo([1-9][0-9]*)$/);
+  if (!match || !PKG_RE.test(match[1])) return null;
+  const number = parseInt(match[2], 10);
+  if (!(number >= 1) || number > 999) return null;
+  return { originalPackage: match[1], number };
+}
+function detectedCloneRecord(d) {
+  if (!d || typeof d !== "object") return null;
+  const pkg = typeof d.pkg === "string" ? d.pkg : "";
+  if (!PKG_RE.test(pkg) || pkg === "echo.celestine.app") return null;
+  const parsed = parseEchoClonePackage(pkg);
+  if (!parsed && d.stamped !== true) return null;
+  const originalPackage = PKG_RE.test(d.originalPackage || "")
+    ? d.originalPackage
+    : (parsed ? parsed.originalPackage : "");
+  let number = Number.isFinite(d.number) ? Math.floor(d.number) : 0;
+  if (number < 1 && parsed) number = parsed.number;
+  if (number < 1) number = 1;
+  if (number > 999) return null;
+  const label = (typeof d.label === "string" && d.label
+    ? d.label : pkg).slice(0, 200);
+  const stampOptions = parseStampOptions(d.stampOptions);
+  const stampName = (typeof d.stampName === "string" && d.stampName
+    ? d.stampName : label).slice(0, 100);
+  return {
+    name: stampName,
+    number,
+    pkg,
+    label,
+    recovered: true,
+    incomplete: false,
+    splitCount: 0,
+    sizeBytes: 0,
+    status: "recovered",
+    created: Number.isFinite(d.firstInstallTime) && d.firstInstallTime > 0
+      ? new Date(d.firstInstallTime).toISOString()
+      : new Date().toISOString(),
+    lastUpdateTime: Number.isFinite(d.lastUpdateTime)
+      && d.lastUpdateTime > 0 ? d.lastUpdateTime : undefined,
+    originalPackage,
+    sourceVersionCode: Number.isFinite(d.versionCode)
+      && d.versionCode > 0 ? d.versionCode : 0,
+    sourceVersionName: typeof d.versionName === "string"
+      ? d.versionName.slice(0, 100) : "",
+    signerFingerprint: typeof d.signerFingerprint === "string"
+      && d.signerFingerprint ? d.signerFingerprint.slice(0, 200)
+      : undefined,
+    options: stampOptions,
+    log: ["Record recovered from installed clone."
+      + (stampOptions ? " Options restored from clone note." : "")]
+  };
+}
+function planDetectedClones(detected, records, dismissedPkgs) {
+  const known = new Set((records || []).map(c => c.pkg));
+  const dismissed = new Set(dismissedPkgs || []);
+  const fresh = [];
+  const seen = new Set();
+  (Array.isArray(detected) ? detected : []).forEach(d => {
+    const rec = detectedCloneRecord(d);
+    if (!rec || known.has(rec.pkg) || seen.has(rec.pkg)) return;
+    seen.add(rec.pkg);
+    if (dismissed.has(rec.pkg)) return;
+    fresh.push(rec);
+  });
+  return fresh;
+}
+function loadDismissedDetected() {
+  try {
+    const parsed = JSON.parse(safeGet(DETECTED_DISMISSED_KEY));
+    return Array.isArray(parsed)
+      ? parsed.filter(x => typeof x === "string").slice(0, 500) : [];
+  } catch (e) { return []; }
+}
+function dismissDetectedClones(pkgs) {
+  const merged = [...new Set(loadDismissedDetected().concat(pkgs || []))]
+    .slice(0, 500);
+  safeSet(DETECTED_DISMISSED_KEY, JSON.stringify(merged));
+}
+// INSTALLED_CLONES_END
+let detectingInstalledClones = false;
+async function offerInstalledCloneDetection(manual) {
+  if (detectingInstalledClones || busy) return false;
+  detectingInstalledClones = true;
+  try {
+    const r = await bridgeCall("scanInstalledClones");
+    if (!r.ok || !Array.isArray(r.clones)) {
+      if (manual) toast(friendlyError(r.error || "Clone scan failed."));
+      return false;
+    }
+    // Manual scan ignores earlier "Not now" dismissals.
+    const fresh = planDetectedClones(r.clones, load(),
+      manual ? [] : loadDismissedDetected());
+    if (!fresh.length) {
+      if (manual) toast("No installed clones without records found.");
+      return false;
+    }
+    const choice = await choiceDialog("Installed clones found",
+      "Found " + fresh.length + " installed clone(s) without records: "
+        + fresh.map(c => c.name + " #" + c.number).join(", ")
+        + ". Add them to Cloned Apps? Options are restored when "
+        + "the clone carries its note.",
+      [{ label: "Not now", value: null },
+       { label: "Add clones", value: "yes", primary: true }]);
+    if (choice !== "yes") {
+      dismissDetectedClones(fresh.map(c => c.pkg));
+      return false;
+    }
+    const list = load();
+    const known = new Set(list.map(c => c.pkg));
+    const addedRecs = [];
+    fresh.forEach(rec => {
+      if (!known.has(rec.pkg)) { list.push(rec); addedRecs.push(rec); }
+    });
+    const added = addedRecs.length;
+    if (!save(list)) {
+      toast("Records not saved. Storage full.");
+      return false;
+    }
+    // 0.27.20: recovered stamp options also restore the learned
+    // rule for future clones of the same original.
+    seedLearnedRulesFromRecovered(addedRecs);
+    renderClones();
+    checkCloneUpdates();
+    toast("Added " + added + " installed clone(s).");
+    return true;
+  } catch (e) {
+    if (manual) toast(friendlyError(e));
+    return false;
+  } finally {
+    detectingInstalledClones = false;
+  }
+}
 async function offerOrphanRebuild(manual) {
   try {
     const r = await bridgeCall("scanOrphanClones");
@@ -4509,16 +5102,18 @@ async function offerOrphanRebuild(manual) {
           + repairPkgs.join(", ") + ". " : "")
       + (invalid.length
         ? "Skipped: " + invalid.join(", ") + ". " : "")
-      + "Rebuild records? Old options/log cannot be recovered."
+      + "Rebuild records? Options are restored when the clone "
+      + "file carries its note."
       + scanNote,
       [{ label: "Not now", value: null },
        { label: "Rebuild records", value: "yes", primary: true }]);
     if (choice !== "yes") return;
     const list = load();
+    const rebuiltRecs = [];
     rebuildPkgs.forEach(pkg => {
       const { parts, base, match, number } = valid[pkg];
-      list.push({
-        name: (base.label || pkg).slice(0, 100),
+      const rebuiltRec = {
+        name: (base.stampName || base.label || pkg).slice(0, 100),
         number,
         pkg, label: base.label || pkg,
         path: base.path, paths: parts.map(part => part.path),
@@ -4527,14 +5122,21 @@ async function offerOrphanRebuild(manual) {
         incomplete: false,
         sizeBytes: parts.reduce((sum, part) => sum + (part.sizeBytes || 0), 0),
         status: "imported",
-        created: new Date().toISOString(),
-        originalPackage: match ? match[1] : "",
+        created: Number.isFinite(base.modifiedAt) && base.modifiedAt > 0
+          ? new Date(base.modifiedAt).toISOString()
+          : new Date().toISOString(),
+        lastUpdateTime: Number.isFinite(base.modifiedAt)
+          && base.modifiedAt > 0 ? base.modifiedAt : undefined,
+        originalPackage: base.originalPackage
+          || (match ? match[1] : ""),
         sourceVersionCode: base.versionCode || 0,
         sourceVersionName: base.versionName || "",
         signerFingerprint: base.signerFingerprint || undefined,
-        options: null,
+        options: parseStampOptions(base.stampOptions),
         log: ["Record rebuilt from clone files."]
-      });
+      };
+      list.push(rebuiltRec);
+      rebuiltRecs.push(rebuiltRec);
     });
     repairPkgs.forEach(pkg => {
       const rec = list.find(x => x.pkg === pkg);
@@ -4545,6 +5147,7 @@ async function offerOrphanRebuild(manual) {
       rec.splitNames = parts.slice(1).map(part => part.splitName || "");
       rec.splitCount = parts.length - 1;
       rec.incomplete = false;
+      rec.recovered = undefined;
       rec.sizeBytes = parts.reduce(
         (sum, part) => sum + (part.sizeBytes || 0), 0);
       if (!rec.signerFingerprint && base.signerFingerprint) {
@@ -4557,6 +5160,7 @@ async function offerOrphanRebuild(manual) {
       toast("Records not saved. Storage full.");
       return;
     }
+    seedLearnedRulesFromRecovered(rebuiltRecs);
     renderClones();
     toast("Rebuilt " + rebuildPkgs.length + " and repaired "
       + repairPkgs.length + " clone record(s)."
@@ -4566,7 +5170,10 @@ async function offerOrphanRebuild(manual) {
     if (manual) toast(friendlyError(e));
   }
 }
-$("orphan-scan").addEventListener("click", () => offerOrphanRebuild(true));
+$("orphan-scan").addEventListener("click", async () => {
+  await offerInstalledCloneDetection(true);
+  offerOrphanRebuild(true);
+});
 // Icon loading concurrency cap (4) shared by apps + clones.
 function queueIconLoad(fn) {
   return new Promise((resolve, reject) => {
@@ -4807,173 +5414,168 @@ async function bulkPreflight(apps) {
      { label: "Clone " + apps.length + " app(s)", value: "yes", primary: true }]);
   return choice === "yes";
 }
-async function bundleSignerPreflight(records) {
-  try { await refreshKeyStatus(); } catch (e) { /* preview */ }
-  const fps = [...new Set(records.map(c => c.signerFingerprint).filter(Boolean))];
-  $("bundle-status").textContent = "Signer fingerprint: "
-    + (keyFingerprint ? keyFingerprint.slice(0, 23) + "…" : "unknown")
-    + (fps.length ? " · record signer(s): "
-      + fps.map(fp => fp.slice(0, 11) + "…").join(", ") : "");
-  if (keyFingerprint && fps.some(fp => normalizeFingerprint(fp) !== normalizeFingerprint(keyFingerprint))) {
-    const choice = await choiceDialog("Different signer",
-      "Some clones use a different key. Export anyway?",
-      [{ label: "Cancel", value: null },
-       { label: "Export anyway", value: "yes", primary: true }]);
-    return choice === "yes";
-  }
-  return true;
-}
-async function handleBundleExtras(r) {
-  const notes = [];
-  if (r.rules) {
-    try {
-      const parsed = JSON.parse(r.rules);
-      const incoming = Array.isArray(parsed) ? parsed
-        : (parsed && Array.isArray(parsed.rules) ? parsed.rules : []);
-      const rules = loadUserRules();
-      let count = 0;
-      incoming.slice(0, 1000).forEach(raw => {
-        const rule = sanitizeRule(raw, "user");
-        if (!rule || rule.match === "condition") return;
-        const idx = rules.findIndex(x => x.id === rule.id
-          || (x.match === rule.match
-            && x.package.toLowerCase() === rule.package.toLowerCase()));
-        if (idx >= 0) rules[idx] = rule;
-        else rules.push(rule);
-        count++;
-      });
-      if (count && saveUserRules(rules.slice(0, 1000))) {
-        notes.push("Imported " + count + " rule(s).");
-      }
-    } catch (e) { notes.push("Backup rules could not be read."); }
-  }
-  if (r.backupManifest) {
-    try {
-      const manifest = JSON.parse(r.backupManifest);
-      if (manifest.signerFingerprint) {
-        notes.push("Backup signer fingerprint "
-          + String(manifest.signerFingerprint).slice(0, 23) + "…");
-        if (keyFingerprint
-            && normalizeFingerprint(manifest.signerFingerprint)
-              !== normalizeFingerprint(keyFingerprint)) {
-          notes.push("Warning: backup key differs. Clones may not install over old ones.");
-        }
-      }
-    } catch (e) { /* manifest is informational */ }
-  }
-  if (r.hasEncryptedKey) {
-    notes.push("Backup has a key. Enter password, tap Apply key.");
-    const btn = $("apply-backup-key");
-    if (btn) btn.hidden = false;
-    const discard = $("discard-backup-key");
-    if (discard) discard.hidden = false;
-  }
-  return notes.join(" ");
-}
-$("full-backup-export").addEventListener("click", async () => {
-  const records = load();
-  if (!records.length) { toast("No clones yet."); return; }
-  if (!(await bundleSignerPreflight(records))) return;
-  const includeKey = $("backup-include-key").checked;
-  const password = $("backup-key-password").value;
-  if (includeKey && password.length < 12) {
-    toast("Enter a password (12+ characters).");
-    $("backup-key-password").focus();
-    return;
-  }
-  if (includeKey && !keyHasExportable) {
-    toast("This key cannot be exported. Export without it.");
-    return;
-  }
-  const payload = JSON.stringify({
-    app: "EchoApp", kind: "clone-bundle", version: 1,
-    exportedAt: new Date().toISOString(), records,
-    rules: JSON.stringify({
-      app: "EchoApp", kind: "compatibility-rules", version: 1,
-      exportedAt: new Date().toISOString(), rules: loadUserRules()
-    }),
-    includeSigningKey: includeKey,
-    backupKeyPassword: includeKey ? password : ""
-  });
-  try {
-    const result = await withLoading("Exporting full backup…",
-      "Packing clones, rules and APKs"
-      + (includeKey ? " + signing key." : "."),
-      async () => {
-        const r = await bridgeCall("exportCloneBundle", payload);
-        if (!r.ok) { toast(friendlyError(r.error)); return; }
-        $("backup-key-password").value = "";
-        $("bundle-status").textContent =
-          "Full backup exported (clones + rules + APKs"
-          + (includeKey ? " + encrypted signing key" : "") + ").";
-        toast("Full backup exported.");
-      });
-    if (result && result.skipped) toast("Please wait.");
-  } catch (e) { toast(friendlyError(e)); }
-});
-// Apply-imported-key button (created here; shown after bundle import).
-(function addApplyBackupKeyButton() {
+// Reset signing to the embedded EchoApp shared key (shown only
+// while an imported personal key overrides it).
+(function addUseSharedKeyButton() {
   const btn = document.createElement("button");
   btn.className = "secondary";
-  btn.id = "apply-backup-key";
-  btn.textContent = "Apply imported backup key…";
+  btn.id = "use-shared-key";
+  btn.textContent = "Use EchoApp shared key";
   btn.hidden = true;
-  $("full-backup-export").after(btn);
-  const discardBtn = document.createElement("button");
-  discardBtn.className = "secondary";
-  discardBtn.id = "discard-backup-key";
-  discardBtn.textContent = "Discard imported backup key";
-  discardBtn.hidden = true;
-  btn.after(discardBtn);
-  discardBtn.addEventListener("click", async () => {
-    const choice = await choiceDialog("Discard imported backup key?",
-      "Delete the imported key? Your current key stays.",
-      [{ label: "Keep pending key", value: null },
-       { label: "Discard key", value: "yes", danger: true }]);
-    if (choice !== "yes") return;
-    try {
-      const r = await bridgeCall("discardPendingBackupKey");
-      if (!r.ok) { toast(friendlyError(r.error)); return; }
-      discardBtn.hidden = true;
-      btn.hidden = true;
-      toast(r.message || "Imported backup key discarded.");
-    } catch (e) { toast(friendlyError(e)); }
-  });
+  $("orphan-scan").after(btn);
   btn.addEventListener("click", async () => {
-    const password = $("backup-key-password").value;
-    if (!password) {
-      toast("Enter the key password.");
-      $("backup-key-password").focus();
-      return;
-    }
-    const choice = await choiceDialog("Apply imported signing key?",
-      "Replace your key with the imported one? Old key is backed up first.",
+    const choice = await choiceDialog("Use EchoApp shared key?",
+      "New clones and updates will use the shared key built "
+      + "into EchoApp. Clones signed with your personal key "
+      + "cannot update with it.",
       [{ label: "Cancel", value: null },
-       { label: "Apply key", value: "yes", primary: true }]);
+       { label: "Use shared key", value: "yes", primary: true }]);
     if (choice !== "yes") return;
     try {
-      const result = await withLoading("Applying backup key…",
-        "Checking key…", async () => {
-          const r = await bridgeCall("applyImportedBackupKey", password);
-          if (!r.ok) { toast(friendlyError(r.error)); return; }
-          $("backup-key-password").value = "";
-          btn.hidden = true;
-          const discard = $("discard-backup-key");
-          if (discard) discard.hidden = true;
-          toast(r.message || "Imported signing key applied.");
-          await refreshKeyStatus();
-        });
-      if (result && result.skipped) toast("Please wait.");
+      const r = await bridgeCall("useSharedKey");
+      if (!r.ok) { toast(friendlyError(r.error)); return; }
+      toast(r.message || "EchoApp shared key active.");
+      await refreshKeyStatus();
     } catch (e) { toast(friendlyError(e)); }
   });
 })();
+// Rebuild clone files from the note + installed original, without
+// installing. Used by Export app when stored files are gone.
+async function buildCloneFromNote(c) {
+  const sel = await bridgeCall("selectInstalledApp", c.originalPackage);
+  if (!sel.ok) {
+    throw new Error(/not (found|installed)|no such|unknown package/i
+      .test(String(sel.error || ""))
+      ? "Original app is not installed anymore. Install "
+        + c.originalPackage + " again first."
+      : friendlyError(sel.error));
+  }
+  const options = Object.assign({}, noteOptions(c) || {});
+  const iconWarnings = [];
+  await recoverIconFromInstalledClone(c, options, iconWarnings);
+  if (options.iconBadgeNumber > 0) options.iconBadgeNumber = c.number;
+  options.stampOptions = stampOptionsString(options);
+  options.stampName = c.name;
+  const r = await bridgeCall("createClone", c.name, c.number, c.pkg,
+    JSON.stringify(options));
+  if (!r.ok) throw new Error(friendlyError(r.error));
+  const list = load();
+  const rec = list.find(x => x.pkg === c.pkg);
+  if (rec) {
+    rec.path = r.path;
+    rec.paths = r.paths || [r.path];
+    rec.splitCount = r.splitCount || 0;
+    rec.sizeBytes = r.sizeBytes;
+    rec.incomplete = false;
+    rec.recovered = undefined;
+    rec.options = storedNoteOptions(options);
+    if (options.usePickedIcon && options.replacementIconDataUri) {
+      rec.iconDataUri = options.replacementIconDataUri;
+    }
+    rec.signerFingerprint = keyFingerprint || rec.signerFingerprint;
+    rec.updated = new Date().toISOString();
+    rec.logSummary = cloneLogSummary({
+      name: rec.name, originalPackage: rec.originalPackage,
+      sourceVersionName: r.sourceVersionName || rec.sourceVersionName,
+      pkg: rec.pkg, parts: (r.splitCount || 0) + 1,
+      sizeBytes: r.sizeBytes, preset: options.preset, options,
+      iconReplaced: r.iconReplaced,
+      signingKeyMode: r.signingKeyMode,
+      signingValidYear: r.signingValidYear,
+      notes: (r.log || []).concat(r.warnings || [], iconWarnings)
+    });
+    rec.fullLog = capFullLog(r.log || []);
+    rec.log = capLog(rec.logSummary);
+    keepFullLogOnlyFor(list, rec.pkg);
+    save(list);
+  }
+  clearCreateSource("Export done.");
+  return r.paths || [r.path];
+}
+// 0.27.18 migration: move internal clone files to
+// Documents/EchoApp/Apps once storage access allows. Records are
+// repointed only for files the bridge verified and moved.
+let migratingCloneFiles = false;
+async function migrateCloneFilesToDocuments() {
+  if (migratingCloneFiles || busy) return;
+  const records = load();
+  const internalPaths = [];
+  records.forEach(c => (c.paths || [c.path]).filter(Boolean)
+    .forEach(path => {
+      if (!path.includes("/Documents/EchoApp/Apps/")) {
+        internalPaths.push(path);
+      }
+    }));
+  if (!internalPaths.length) return;
+  migratingCloneFiles = true;
+  try {
+    const r = await bridgeCall("migrateCloneFilesToDocuments",
+      JSON.stringify([...new Set(internalPaths)]));
+    if (!r.ok || !r.moved || !Object.keys(r.moved).length) return;
+    const list = load();
+    let changed = false;
+    list.forEach(rec => {
+      const remap = path => r.moved[path] || path;
+      if (rec.paths) {
+        const next = rec.paths.map(x => x ? remap(x) : x);
+        if (JSON.stringify(next) !== JSON.stringify(rec.paths)) {
+          rec.paths = next;
+          rec.path = next.find(Boolean);
+          changed = true;
+        }
+      } else if (rec.path && r.moved[rec.path]) {
+        rec.path = r.moved[rec.path];
+        changed = true;
+      }
+    });
+    if (changed) { save(list); renderClones(); }
+  } catch (e) { /* files stay internal; retried next launch */ }
+  finally { migratingCloneFiles = false; }
+}
+// Mark records incomplete when their clone file was deleted or
+// moved manually (Documents). Update-from-note still works.
+async function refreshCloneFilePresence() {
+  const records = load();
+  const paths = [];
+  records.forEach(c => (c.paths || [c.path]).filter(Boolean)
+    .forEach(path => paths.push(path)));
+  if (!paths.length) return;
+  try {
+    const r = await bridgeCall("existingCloneFiles",
+      JSON.stringify([...new Set(paths)]));
+    if (!r.ok || !Array.isArray(r.existing)) return;
+    const existing = new Set(r.existing);
+    const list = load();
+    let changed = false;
+    list.forEach(rec => {
+      const parts = (rec.paths || [rec.path]).filter(Boolean);
+      if (!parts.length) return;
+      const missing = parts.some(path => !existing.has(path));
+      if (missing && !rec.incomplete) {
+        rec.incomplete = true;
+        changed = true;
+      } else if (!missing && rec.incomplete
+          && !(rec.paths || []).some(x => !x)) {
+        rec.incomplete = false;
+        changed = true;
+      }
+    });
+    if (changed) { save(list); renderClones(); }
+  } catch (e) { /* presence check is best-effort */ }
+}
+$("log-edit-clone").addEventListener("click", async () => {
+  const c = currentLogClone;
+  if (!c || busy) return;
+  closeLogModal();
+  await editClone(c);
+});
 $("log-export-app").addEventListener("click", async () => {
   const c = currentLogClone;
   if (!c || busy) return;
   const status = $("log-export-app-status");
-  const paths = (c.paths || [c.path]).filter(Boolean);
-  if (!paths.length) {
-    const msg = "Clone file missing. Rebuild the clone first.";
+  let paths = (c.paths || [c.path]).filter(Boolean);
+  if (!paths.length && !(c.originalPackage && noteOptions(c))) {
+    const msg = "Clone file missing and no clone note to rebuild from.";
     if (status) status.textContent = msg;
     toast(msg);
     return;
@@ -4982,6 +5584,11 @@ $("log-export-app").addEventListener("click", async () => {
   try {
     const result = await withLoading("Exporting app…",
       "Saving " + exportAppFileName(c) + ".", async () => {
+        if (!paths.length) {
+          setLoading("Rebuilding from clone note…",
+            "Building " + c.name + " from the original app.");
+          paths = await buildCloneFromNote(c);
+        }
         const r = await bridgeCallP("exportApp", pr =>
           setLoading("Exporting app…", pr.label || "Exporting…",
             { pct: pr.pct || 0,
@@ -5110,7 +5717,18 @@ async function restoreFromMirrors() {
         .filter(Boolean).join("\n"));
     if (startupNotice) toast(startupNotice);
   }
-  if (!load().length) offerOrphanRebuild(false);
+  if (!load().length) {
+    // Installed clones first (uninstall/reinstall case), then any
+    // leftover clone APK files (records-only loss case).
+    offerInstalledCloneDetection(false).then(() => {
+      if (!load().length) offerOrphanRebuild(false);
+    });
+  } else {
+    // Move internal clone files to Documents/EchoApp/Apps and
+    // mark manually deleted/moved files incomplete.
+    migrateCloneFilesToDocuments()
+      .then(() => refreshCloneFilePresence());
+  }
   updateHomeCounts();
   refreshInstallPermission();
 }

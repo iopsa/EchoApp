@@ -16,6 +16,13 @@
          needs no storage permission. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- 0.27.18: built clone APK files live in
+         Documents/EchoApp/Apps (user choice) so they survive
+         uninstall. Direct file access there needs All-files
+         access on Android 11+; without it clones fall back to
+         internal storage. Notes/records/key stay internal. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
 
     <!-- AndroidTV support -->

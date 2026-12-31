@@ -41,6 +41,10 @@ cp "$OUT/stage23/stage23-replace.apk" sample-stage23-replace.apk
 "$JAVA" -cp "$OUT" TestStage36 sample-unsigned.apk sample-split-unsigned.apk "$OUT/stage36"
 "$JAVA" -cp "$OUT" TestStage37
 "$JAVA" -cp "$OUT" TestStage38
+"$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage39 sample-unsigned.apk sample-split-unsigned.apk "$OUT/stage39" test.p12
+"$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage40 sample-unsigned.apk sample-split-unsigned.apk "$OUT/stage40" test.p12
+"$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage41 sample-unsigned.apk "$OUT/stage41"
+"$JAVA" -cp "$OUT" echo.celestine.app.engine.TestStage42 "$OUT/stage42"
 node test-rules.js
 node test-device-feedback.js
 node test-update.js
@@ -48,4 +52,10 @@ node test-export-log.js
 node test-toast-short.js
 node test-create-sections.js
 node test-auto-save-rule.js
+node test-installed-clones.js
+node test-clone-note.js
+node test-shared-key.js
+node test-icon-recovery.js
+node test-stamp-rule-seed.js
+node test-clone-risk.js
 echo "ALL JVM TESTS PASSED"

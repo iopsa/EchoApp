@@ -161,6 +161,12 @@ public final class CloneOptions {
      * hideFromLauncher is also set.
      */
     public boolean shortcutAlias;
+    /** 0.27.18 stamp v2: compact options note (JSON string, no icon
+     *  image, no key material) written as echoapp.options meta-data
+     *  in the clone base manifest; null/empty writes no entry. */
+    public String stampOptions;
+    /** 0.27.18 stamp v2: clone name written as echoapp.name. */
+    public String stampName;
     /**
      * Same-length hex search/replace rules, each
      * {entryPattern, findHex, replaceHex}. entryPattern is a glob
@@ -368,6 +374,8 @@ public final class CloneOptions {
         o.targetSdkOverride = targetSdkOverride;
         o.themeStyle = themeStyle;
         o.shortcutAlias = shortcutAlias;
+        o.stampOptions = stampOptions;
+        o.stampName = stampName;
         for (String[] rule : hexReplacements) {
             o.hexReplacements.add(rule == null ? null : rule.clone());
         }

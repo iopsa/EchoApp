@@ -6,5 +6,6 @@
        bundle/data/key temp files in cache must never be grantable
        to another app. -->
   <files-path name="clones" path="clones/" />
+  <external-path name="documents-apps" path="Documents/EchoApp/Apps/" />
   <files-path name="updates" path="updates/" />
 </paths>

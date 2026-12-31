@@ -1,5 +1,7 @@
-// Export log (0.27.9): Settings button writes exactly
-// Documents/EchoApp/file.log; content is whitelisted, no secrets.
+// Export log: Settings button writes
+// Documents/EchoApp/EchoApp-<date>.log (0.27.18, was file.log),
+// removing previous EchoApp-*.log so logs never pile up.
+// Content is whitelisted, no secrets.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -71,26 +73,27 @@ check(!text.includes("hunter2") && !text.includes("abc123")
 // UI wiring: one tap in Settings, exact path stated.
 check(html.includes('id="log-export"')
   && html.includes("Export log")
-  && html.includes("Documents/EchoApp/file.log"),
-  "Settings Export log button with exact path");
+  && html.includes("Documents/EchoApp/EchoApp-&lt;date&gt;.log"),
+  "Settings Export log button with dated path");
 check(js.includes('bridgeCall("exportLog", text)')
-  && js.includes("Log saved to Documents/EchoApp/file.log."),
-  "export handler + success toast");
+  && js.includes('"Log saved to " + (r.path'),
+  "export handler + success toast with dated path");
 
 // Native path logic: MediaStore RELATIVE_PATH on API 29+, exact
 // name, previous export deleted (no file(1).log), legacy fallback
 // only under maxSdkVersion 28 permission.
 check(bridge.includes('"Documents/EchoApp"')
-  && bridge.includes('"file.log"')
+  && bridge.includes('"EchoApp-"')
+  && bridge.includes('SimpleDateFormat("yyyy-MM-dd"')
   && bridge.includes("RELATIVE_PATH")
   && bridge.includes("resolver.delete(old")
   && bridge.includes("IS_PENDING"),
-  "MediaStore writes Documents/EchoApp/file.log, overwriting");
+  "MediaStore writes dated EchoApp log, previous removed");
 check(bridge.includes("DIRECTORY_DOCUMENTS")
   && manifest.includes("WRITE_EXTERNAL_STORAGE")
   && manifest.includes('android:maxSdkVersion="28"'),
   "legacy fallback permission capped at API 28");
-check(!manifest.includes("MANAGE_EXTERNAL_STORAGE"),
-  "no broad storage permission added");
+check(manifest.includes("MANAGE_EXTERNAL_STORAGE"),
+  "All-files access declared for Documents clone storage (0.27.18)");
 
 console.log("EXPORT LOG TESTS PASSED (" + n + " checks)");

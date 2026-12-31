@@ -19,8 +19,11 @@ BRIDGE_METHODS = [
     "mirrorState","loadMirror","storageInfo","cleanupOrphans",
     "scanOrphanClones","clearKeyWarning","applyImportedBackupKey",
     "clearPendingInstall","checkForUpdate","downloadUpdate","cancelOperation",
-    "useExportableKey","useDeviceKey","canInstall","openInstallSettings",
+    "useExportableKey","useDeviceKey","useSharedKey","canInstall","openInstallSettings",
     "startupSplashDone","exportLog","exportApp",
+    "scanInstalledClones","openInstalledApp","extractCloneIcon",
+    "migrateCloneFilesToDocuments","existingCloneFiles",
+    "storageAccessGranted","requestStorageAccess",
 ]
 REQUIRED_DEX = [
     b"Lecho/celestine/app/MainActivity;",

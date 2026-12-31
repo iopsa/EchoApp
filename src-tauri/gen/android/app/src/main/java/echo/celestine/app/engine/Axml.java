@@ -31,6 +31,15 @@ final class Axml {
         int themeResId;
         /** Split name from manifest split="..." attribute; null for base. */
         String splitName;
+        /** 0.27.17 EchoApp metadata stamp (application meta-data):
+         *  true when echoapp.clone=1 is present; original package
+         *  and clone number as stamped, null/-1 when absent. */
+        boolean echoStamped;
+        String echoOriginalPackage;
+        int echoCloneNumber = -1;
+        /** 0.27.18 stamp v2: compact options note + clone name. */
+        String echoStampOptions;
+        String echoStampName;
         final List<String> permissions = new ArrayList<>();
         /** Components: [type, name, bootReceiver(0/1), launcher(0/1)]. */
         final List<String[]> components = new ArrayList<>();
@@ -41,6 +50,44 @@ final class Axml {
     }
 
     private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+
+    /**
+     * 0.27.17 metadata stamp keys (application-level meta-data in
+     * every clone base manifest). Inert lookup keys: no code, no
+     * permissions, no behaviour change. They let a reinstalled
+     * EchoApp recognise its installed clones offline, App Cloner
+     * style, even if the package name was customised.
+     */
+    static final String STAMP_CLONE = "echoapp.clone";
+    static final String STAMP_ORIGINAL = "echoapp.original_package";
+    static final String STAMP_NUMBER = "echoapp.clone_number";
+    static final String STAMP_OPTIONS = "echoapp.options";
+    static final String STAMP_NAME = "echoapp.name";
+
+    static boolean isStampKey(String name) {
+        return STAMP_CLONE.equals(name) || STAMP_ORIGINAL.equals(name)
+                || STAMP_NUMBER.equals(name) || STAMP_OPTIONS.equals(name)
+                || STAMP_NAME.equals(name);
+    }
+
+    /** Clone number from a "(original).echo<N>" package, else -1. */
+    static int echoCloneNumberOf(String pkg) {
+        if (pkg == null) return -1;
+        int dot = pkg.lastIndexOf(".echo");
+        if (dot <= 0) return -1;
+        String tail = pkg.substring(dot + 5);
+        if (tail.isEmpty() || tail.length() > 9 || tail.charAt(0) == '0') {
+            return -1;
+        }
+        for (int i = 0; i < tail.length(); i++) {
+            if (!Character.isDigit(tail.charAt(i))) return -1;
+        }
+        try {
+            return Integer.parseInt(tail);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
 
     private final byte[] data;
     private final int poolOff;
@@ -72,8 +119,8 @@ final class Axml {
             {"authorities", 0x01010018},
             {"screenOrientation", 0x0101001e},
             {"mimeType", 0x01010026}, {"scheme", 0x01010027},
-            {"host", 0x01010028}, {"value", 0x01010088},
-            {"resource", 0x01010089}, {"minSdkVersion", 0x0101020c},
+            {"host", 0x01010028}, {"value", 0x01010024},
+            {"resource", 0x01010025}, {"minSdkVersion", 0x0101020c},
             {"targetActivity", 0x01010202},
             {"sharedUserLabel", 0x01010261},
             {"targetSdkVersion", 0x01010270},
@@ -701,6 +748,7 @@ final class Axml {
 
     Metadata metadata() {
         Metadata m = new Metadata();
+        Map<Integer, String[]> parents = parentInfo();
         java.util.Set<String> seenPermissions = new HashSet<>();
         for (Object[] c : componentList(20000)) {
             if (m.components.size() >= 20000) break;
@@ -775,6 +823,32 @@ final class Axml {
                     if (attrIs(at, "theme") && at[4] == 0x01) {
                         m.themeResId = at[5];
                     }
+                }
+            } else if ("meta-data".equals(name)
+                    && "application".equals(parents.get(ci)[0])) {
+                // 0.27.17 stamp read-back (application level only).
+                String key = null;
+                String value = null;
+                for (int[] at : attributes(ci)) {
+                    if (attrIs(at, "name")) key = attrValue(at);
+                    else if (attrIs(at, "value")) value = attrValue(at);
+                }
+                if (STAMP_CLONE.equals(key) && "1".equals(value)) {
+                    m.echoStamped = true;
+                } else if (STAMP_ORIGINAL.equals(key) && value != null
+                        && !value.isEmpty()) {
+                    m.echoOriginalPackage = value;
+                } else if (STAMP_OPTIONS.equals(key) && value != null
+                        && !value.isEmpty() && value.length() <= 8000) {
+                    m.echoStampOptions = value;
+                } else if (STAMP_NAME.equals(key) && value != null
+                        && !value.isEmpty()) {
+                    m.echoStampName = value;
+                } else if (STAMP_NUMBER.equals(key) && value != null) {
+                    try {
+                        int parsed = Integer.parseInt(value.trim());
+                        if (parsed >= 1) m.echoCloneNumber = parsed;
+                    } catch (NumberFormatException ignored) {}
                 }
             } else if ("uses-permission".equals(name)
                     || "uses-permission-sdk-23".equals(name)
@@ -862,6 +936,26 @@ final class Axml {
                 if (attrIs(at, "name")
                         && permissionRemoved(opts, attrValue(at))) {
                     preDropPermissions.add(ci);
+                }
+            }
+        }
+        // 0.27.17 stamp overwrite: an existing stamp (re-cloning a
+        // clone, in-place edit of a stamped clone, or an original
+        // that already carries our keys) is dropped here and
+        // re-stamped with correct values below, never duplicated.
+        // Captured pre-rename, application-level only.
+        Set<Integer> preDropStamp = new HashSet<>();
+        {
+            Map<Integer, String[]> stampParents = parentInfo();
+            for (int ci : startElements) {
+                if (!"meta-data".equals(elementName(ci))
+                        || !"application".equals(stampParents.get(ci)[0])) {
+                    continue;
+                }
+                for (int[] at : attributes(ci)) {
+                    if (attrIs(at, "name") && isStampKey(attrValue(at))) {
+                        preDropStamp.add(ci);
+                    }
                 }
             }
         }
@@ -1029,6 +1123,11 @@ final class Axml {
             int end = matchingEnd(ci);
             if (end >= 0) dropChunks[end] = true;
         }
+        for (int ci : preDropStamp) {
+            dropChunks[ci] = true;
+            int end = matchingEnd(ci);
+            if (end >= 0) dropChunks[end] = true;
+        }
         if (opts.hideFromLauncher) {
             for (int ci : startElements) {
                 if (!"category".equals(elementName(ci))) continue;
@@ -1161,6 +1260,8 @@ final class Axml {
         attrResIds.put(pool.indexOf("minSdkVersion"), 0x0101020c);
         attrResIds.put(pool.indexOf("targetSdkVersion"), 0x01010270);
         attrResIds.put(pool.indexOf("roundIcon"), 0x0101052c);
+        // 0.27.17 stamp meta-data android:value.
+        attrResIds.put(pool.indexOf("value"), 0x01010024);
         int androidNsIdx = pool.indexOf(ANDROID_NS);
 
         // Stage 23 SDK override sanity, hardened in loop iteration 2:
@@ -1283,6 +1384,40 @@ final class Axml {
             } else if (alias != null && warnings != null) {
                 warnings.add("Shortcut alias could not be added: "
                         + "no application element found.");
+            }
+        }
+        // 0.27.17 metadata stamp (base manifest only; split parts
+        // never carry it). Written after the pool rename, so the
+        // original-package value stays verbatim. Plain string
+        // values; inert for the cloned app.
+        if (!opts.splitPart && appEndChunk >= 0) {
+            insertBeforeAppEnd.add(buildMetaData(STAMP_CLONE, "1",
+                    androidNsIdx));
+            if (oldPkg != null && !oldPkg.isEmpty()) {
+                insertBeforeAppEnd.add(buildMetaData(STAMP_ORIGINAL,
+                        oldPkg, androidNsIdx));
+            }
+            int stampNumber = echoCloneNumberOf(newPkg);
+            if (stampNumber >= 1) {
+                insertBeforeAppEnd.add(buildMetaData(STAMP_NUMBER,
+                        String.valueOf(stampNumber), androidNsIdx));
+            }
+            // 0.27.18 stamp v2: compact options note + clone name,
+            // so a reinstalled EchoApp can restore options and
+            // update from the note. No icon image, no key material.
+            if (opts.stampName != null && !opts.stampName.trim().isEmpty()) {
+                String stampName = opts.stampName.trim();
+                if (stampName.length() > 100) {
+                    stampName = stampName.substring(0, 100);
+                }
+                insertBeforeAppEnd.add(buildMetaData(STAMP_NAME,
+                        stampName, androidNsIdx));
+            }
+            if (opts.stampOptions != null
+                    && !opts.stampOptions.isEmpty()
+                    && opts.stampOptions.length() <= 8000) {
+                insertBeforeAppEnd.add(buildMetaData(STAMP_OPTIONS,
+                        opts.stampOptions, androidNsIdx));
             }
         }
 
@@ -1552,8 +1687,13 @@ final class Axml {
                     // (non-split) manifest.
                     if ("uses-split".equals(element)
                             || ("meta-data".equals(element)
-                                    && split.elementKeyName(i).startsWith(
-                                            "com.android.vending.splits"))) {
+                                    && (split.elementKeyName(i).startsWith(
+                                            "com.android.vending.splits")
+                                        // 0.27.17: the base stamp is
+                                        // authoritative; a split stamp
+                                        // never transplants/duplicates.
+                                        || isStampKey(
+                                            split.elementKeyName(i))))) {
                         i = end;
                         continue;
                     }
@@ -2322,6 +2462,19 @@ final class Axml {
         Le.writeI32(out, -1);
         Le.writeI32(out, nameIdx);
         return out.toByteArray();
+    }
+
+    /** One application meta-data element, string value (0.27.17). */
+    private byte[] buildMetaData(String key, String value,
+                                 int androidNsIdx) {
+        int keyIdx = pool.indexOf(key);
+        int valueIdx = pool.indexOf(value);
+        List<int[]> attrs = new ArrayList<>();
+        attrs.add(new int[]{pool.indexOf("name"), 0x03, keyIdx, keyIdx});
+        attrs.add(new int[]{pool.indexOf("value"), 0x03, valueIdx,
+                valueIdx});
+        return buildElement(pool.indexOf("meta-data"), attrs, null,
+                androidNsIdx);
     }
 
     /**

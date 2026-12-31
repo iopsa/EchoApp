@@ -49,6 +49,45 @@ public final class AppListLogic {
         return !"0".equals(tail) && tail.charAt(0) != '0';
     }
 
+    /**
+     * 0.27.17 installed-clone detection: parse "(original).echo<N>"
+     * into {originalPackage, "N"}, or null when the package does
+     * not carry the suffix (N >= 1, no leading zero, original must
+     * itself look like a package with at least one dot).
+     */
+    public static String[] parseEchoClone(String packageName) {
+        if (packageName == null || SELF_PACKAGE.equals(packageName)) {
+            return null;
+        }
+        int dot = packageName.lastIndexOf(".echo");
+        if (dot <= 0) return null;
+        String original = packageName.substring(0, dot);
+        String tail = packageName.substring(dot + 5);
+        if (tail.isEmpty() || tail.length() > 9 || tail.charAt(0) == '0'
+                || original.indexOf('.') <= 0
+                || original.endsWith(".")) {
+            return null;
+        }
+        for (int i = 0; i < tail.length(); i++) {
+            if (!Character.isDigit(tail.charAt(i))) return null;
+        }
+        return new String[]{original, tail};
+    }
+
+    /**
+     * True when an installed package is an EchoApp clone: either
+     * it carries the 0.27.17 metadata stamp, or its package name
+     * has the .echo<N> shape (clones made before the stamp).
+     * EchoApp itself is never a clone.
+     */
+    public static boolean isDetectedClone(String packageName,
+                                          boolean stamped) {
+        if (packageName == null || SELF_PACKAGE.equals(packageName)) {
+            return false;
+        }
+        return stamped || parseEchoClone(packageName) != null;
+    }
+
     public static boolean isUserApp(int applicationInfoFlags) {
         return (applicationInfoFlags & FLAG_SYSTEM) == 0
                 && (applicationInfoFlags & FLAG_UPDATED_SYSTEM_APP) == 0;

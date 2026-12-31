@@ -35,10 +35,10 @@ check(src.includes("deleteLearnedRuleIfOrphaned(removed.originalPackage, l)"),
 check(src.includes("Save a safer rule?"),
   "failure-suggestion dialog kept");
 check(src.includes('$("log-save-rule")'), "Log save-as-rule button kept");
-check(src.includes('$("full-backup-export")')
-    && src.includes("rules: loadUserRules()")
-    && src.includes('$("full-backup-import")'),
-  "Full backup still carries rules both ways");
+check(!html.includes("Full backup")
+    && !src.includes('$("full-backup-export")')
+    && !src.includes('$("full-backup-import")'),
+  "Full backup removed (0.27.19, shared key needs no backup)");
 for (const gone of ["Compatibility rules", "rules-search",
     "rules-bundled-toggle", "rules-list", "rules-export",
     "rules-import", "rules-status"]) {
@@ -46,12 +46,12 @@ for (const gone of ["Compatibility rules", "rules-search",
     "Settings rules UI gone: " + gone);
 }
 const settingsOrder = ["<strong>Theme</strong>", "<strong>Storage</strong>",
-  "<strong>Full backup</strong>", "<strong>Log</strong>",
-  "<strong>Updates</strong>", "EchoApp 0.27.16"]
+  "<strong>Log</strong>",
+  "<strong>Updates</strong>", "EchoApp 0.27.20"]
   .map(s => html.indexOf(s));
 check(settingsOrder.every((v, i) => v >= 0
     && (i === 0 || v > settingsOrder[i - 1])),
-  "Settings order: Theme, Storage, Full backup, Log, Updates, About");
+  "Settings order: Theme, Storage, Log, Updates, About");
 // About card: functional only (name+version, package, icon diagnostics).
 check(!html.includes("Cloning is fully on-device")
     && !html.includes("Keep updating this build"),

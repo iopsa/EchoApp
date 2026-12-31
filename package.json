@@ -1,6 +1,6 @@
 {
   "name": "localclone",
-  "version": "0.27.16",
+  "version": "0.27.20",
   "private": true,
   "scripts": {
     "tauri": "tauri"
